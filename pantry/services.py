@@ -3,7 +3,7 @@ from django.db.models import Count, F, Q
 from .models import PantryItem, Recipe
 
 
-def makeable_recipes():
+def makeable_recipes(user=None):
     """KUR-02 / KUR-03: only recipes whose every ingredient is in the pantry.
 
     SR-2.3: matching runs in the database. Each recipe's ingredients are
@@ -14,7 +14,12 @@ def makeable_recipes():
 
     Returns an empty list if nothing matches.
     """
-    have = PantryItem.objects.values("ingredient_id")
+    if user is not None:
+        if not user.is_authenticated:
+            return []
+        have = PantryItem.objects.filter(user=user).values("ingredient_id")
+    else:
+        have = PantryItem.objects.values("ingredient_id")
     return list(
         Recipe.objects.annotate(
             needed=Count("ingredients", distinct=True),
