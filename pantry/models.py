@@ -32,8 +32,13 @@ class Ingredient(models.Model):
 
 class PantryItem(models.Model):
     """KUR-01: an ingredient the user currently has. (Single user for now.)"""
-    ingredient = models.OneToOneField(Ingredient, on_delete=models.CASCADE)
+    ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE)
     added_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["ingredient"], name="unique_pantry_ingredient"),
+        ]
 
     def __str__(self):
         return self.ingredient.name

@@ -1,4 +1,5 @@
 from django.contrib import messages
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -47,7 +48,11 @@ def add_ingredient(request):
 
     for name in names:
         ingredient, _ = Ingredient.objects.get_or_create(name=name)
-        PantryItem.objects.get_or_create(ingredient=ingredient)
+        try:
+            with transaction.atomic():
+                PantryItem.objects.create(ingredient=ingredient)
+        except IntegrityError:
+            messages.info(request, f"{name.capitalize()} is already in your list")
     return after_change(request)
 
 
