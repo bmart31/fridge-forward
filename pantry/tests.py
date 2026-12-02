@@ -49,6 +49,32 @@ class AddIngredientTests(TestCase):
         self.assertFalse(PantryItem.objects.exists())
 
 
+class IngredientListDisplayTests(TestCase):
+    """SCRUM-51: full ingredient list, count, alphabetical order, and empty state on home."""
+
+    def test_empty_state_shown_when_no_items(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, "My ingredients (0)")
+        self.assertContains(resp, "You haven't added any ingredients yet")
+        self.assertContains(resp, 'action="/add/"')
+        self.assertContains(resp, "You can make")
+
+    def test_list_count_alphabetical_order_and_suggestions_on_one_page(self):
+        make_recipe("Cheese toast", "bread", "cheese")
+        self.client.post(reverse("add_ingredient"), {"names": "zucchini, cheese, bread"})
+
+        resp = self.client.get(reverse("home"))
+        html = resp.content.decode()
+        self.assertContains(resp, "My ingredients (3)")
+        self.assertNotContains(resp, "You haven't added any ingredients yet")
+        pantry_ul = html.split("<ul>", 1)[1].split("</ul>", 1)[0]
+        self.assertLess(pantry_ul.index("bread"), pantry_ul.index("cheese"))
+        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("zucchini"))
+        self.assertContains(resp, 'action="/add/"')
+        self.assertContains(resp, "You can make")
+        self.assertContains(resp, "Cheese toast")
+
+
 class MatchingTests(TestCase):
     """SCRUM-53: makeable_recipes() compares the pantry against each recipe.
 
