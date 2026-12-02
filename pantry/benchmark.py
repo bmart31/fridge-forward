@@ -12,7 +12,7 @@ METHOD = (
 )
 
 
-def create_dummy_recipes(count=1000, pool_size=60, pantry_size=30, seed=0):
+def create_dummy_recipes(count=1000, pool_size=60, pantry_size=30, seed=0, user=None):
     """Create `count` recipes using 2-6 ingredients each from a pool of
     `pool_size` dummy ingredients, and put the first `pantry_size` of those
     ingredients in the pantry, so that some recipes match and most don't.
@@ -29,7 +29,7 @@ def create_dummy_recipes(count=1000, pool_size=60, pantry_size=30, seed=0):
     pool = list(Ingredient.objects.filter(name__startswith="dummy ingredient ").order_by("name"))
     in_pantry = pool[:pantry_size]
     PantryItem.objects.bulk_create(
-        [PantryItem(ingredient=i) for i in in_pantry], ignore_conflicts=True,
+        [PantryItem(user=user, ingredient=i) for i in in_pantry], ignore_conflicts=True,
     )
 
     recipes = Recipe.objects.bulk_create(
