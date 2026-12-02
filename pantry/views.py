@@ -1,3 +1,4 @@
+from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
@@ -54,11 +55,16 @@ def home(request):
 def add_ingredient(request):
     # KUR-04: one text box; comma-separated lets you add several at once.
     raw = request.POST.get("names", "")
-    for name in raw.split(","):
-        name = normalise(name)
-        if name:
-            ingredient, _ = Ingredient.objects.get_or_create(name=name)
-            PantryItem.objects.get_or_create(user=request.user, ingredient=ingredient)
+    names = [name for name in (normalise(part) for part in raw.split(",")) if name]
+    if not names:
+        # Shown by _fridge_and_suggestions.html, so it appears for both
+        # HTMX swaps and normal form posts.
+        messages.error(request, "Please enter at least one ingredient.")
+        return after_change(request)
+
+    for name in names:
+        ingredient, _ = Ingredient.objects.get_or_create(name=name)
+        PantryItem.objects.get_or_create(user=request.user, ingredient=ingredient)
     return after_change(request)
 
 
