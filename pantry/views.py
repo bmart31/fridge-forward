@@ -3,7 +3,7 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
@@ -76,5 +76,11 @@ def add_ingredient(request):
 @login_required
 @require_POST
 def remove_ingredient(request, pk):
-    get_object_or_404(PantryItem, pk=pk, user=request.user).delete()
+    # A missing item, or one that belongs to someone else, is ignored rather
+    # than raising an error, so a double-click or stale page can't crash.
+    item = PantryItem.objects.select_related("ingredient").filter(pk=pk, user=request.user).first()
+    if item:
+        name = item.ingredient.name
+        item.delete()
+        messages.success(request, f"Removed {name}")
     return after_change(request)
