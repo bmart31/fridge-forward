@@ -2,6 +2,7 @@ import time
 from io import StringIO
 
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
@@ -852,3 +853,47 @@ class SingularSeedTests(TestCase):
         names = set(Ingredient.objects.values_list("name", flat=True))
         self.assertTrue({"egg", "tomato"} <= names)
         self.assertFalse({"eggs", "tomatoes"} & names)
+
+
+class AccessibilityAndStylingTests(TestCase):
+    """SCRUM-64: accessible base template, landmarks, skip link, and responsive CSS."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="a11y", password="strong-password-123")
+
+    def test_base_landmarks_lang_skip_link_and_stylesheet_on_pages(self):
+        for url in (reverse("login"), reverse("signup")):
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertTemplateUsed(resp, "pantry/base.html")
+                self.assertContains(resp, '<html lang="en">')
+                self.assertContains(resp, '<a class="skip-link" href="#main-content">Skip to content</a>', html=True)
+                self.assertContains(resp, "<header")
+                self.assertContains(resp, '<main id="main-content"')
+                self.assertContains(resp, "<footer")
+                self.assertContains(resp, 'href="/static/pantry/styles.css"')
+
+        self.client.force_login(self.user)
+        home_resp = self.client.get(reverse("home"))
+        self.assertEqual(home_resp.status_code, 200)
+        self.assertTemplateUsed(home_resp, "pantry/base.html")
+        self.assertTemplateUsed(home_resp, "pantry/home.html")
+        self.assertContains(home_resp, '<html lang="en">')
+        self.assertContains(home_resp, '<a class="skip-link" href="#main-content">Skip to content</a>', html=True)
+        self.assertContains(home_resp, "<header")
+        self.assertContains(home_resp, '<main id="main-content"')
+        self.assertContains(home_resp, "<footer")
+        self.assertContains(home_resp, 'href="/static/pantry/styles.css"')
+
+    def test_stylesheet_is_discoverable_and_defines_accessibility_rules(self):
+        css_path = finders.find("pantry/styles.css")
+        self.assertIsNotNone(css_path)
+        with open(css_path, encoding="utf-8") as fh:
+            css = fh.read()
+        self.assertIn("font-size: 1rem;", css)
+        self.assertIn(":focus-visible", css)
+        self.assertIn(".skip-link", css)
+        self.assertIn("@media (min-width:", css)
+        self.assertIn("min-height: 2.25rem;", css)
+        self.assertIn("min-height: 2.75rem;", css)

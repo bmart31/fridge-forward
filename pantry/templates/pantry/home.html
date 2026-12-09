@@ -1,17 +1,21 @@
 {% extends "pantry/base.html" %}
 
 {% block content %}
-  <h2>What's in your fridge?</h2>
-  {# Works as a normal form without JavaScript; with HTMX it updates the page in place (SR-2.5). #}
-  <form method="post" action="{% url 'add_ingredient' %}"
-        hx-post="{% url 'add_ingredient' %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML"
-        hx-on::after-request="if (event.detail.successful) this.reset()">
-    {% csrf_token %}
-    <label for="ingredient-input">Add an ingredient</label>
-    <input id="ingredient-input" name="names" list="known" placeholder="e.g. eggs, milk, cheese" autofocus autocomplete="off">
-    <datalist id="known"></datalist>
-    <button type="submit">Add</button>
-  </form>
+  <section class="add-section" aria-labelledby="fridge-heading">
+    <h2 id="fridge-heading">What's in your fridge?</h2>
+    {# Works as a normal form without JavaScript; with HTMX it updates the page in place (SR-2.5). #}
+    <form method="post" action="{% url 'add_ingredient' %}"
+          hx-post="{% url 'add_ingredient' %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML"
+          hx-on::after-request="if (event.detail.successful) this.reset()">
+      {% csrf_token %}
+      <label for="ingredient-input">Add an ingredient</label>
+      <div class="add-form-row">
+        <input id="ingredient-input" name="names" list="known" placeholder="e.g. eggs, milk, cheese" autofocus autocomplete="off">
+        <datalist id="known"></datalist>
+        <button type="submit" class="btn btn-primary">Add</button>
+      </div>
+    </form>
+  </section>
 
   {% include "pantry/_fridge_and_suggestions.html" %}
 
