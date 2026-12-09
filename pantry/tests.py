@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, PantryItem, Recipe, normalise
+from .models import Ingredient, IngredientAlias, PantryItem, Recipe, resolve_ingredient
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -275,7 +275,7 @@ class IngredientListDisplayTests(TestCase):
         self.assertNotContains(resp, "You haven't added any ingredients yet")
         pantry_ul = html.split("<ul>", 1)[1].split("</ul>", 1)[0]
         self.assertLess(pantry_ul.index("bread"), pantry_ul.index("cheese"))
-        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("zucchini"))
+        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("courgette"))
         self.assertContains(resp, 'action="/add/"')
         self.assertContains(resp, "You can make")
         self.assertContains(resp, "Cheese toast")
@@ -299,7 +299,7 @@ class PluralNormalisationTests(TestCase):
         self.assertContains(self.client.get(reverse("home")), "Omelette")
 
     def test_tomatoes_normalises_to_tomato(self):
-        self.assertEqual(normalise("  Tomatoes "), "tomato")
+        self.assertEqual(resolve_ingredient("  Tomatoes ").name, "tomato")
         self.client.post(reverse("add_ingredient"), {"names": "TOMATOES"})
         self.assertEqual(
             list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
@@ -309,15 +309,15 @@ class PluralNormalisationTests(TestCase):
     def test_potatoes_normalises_to_potato_when_singular_exists(self):
         Recipe.objects.all().delete()
         make_recipe("Mash", "potato", "butter")
-        self.assertEqual(normalise("Potatoes"), "potato")
+        self.assertEqual(resolve_ingredient("Potatoes").name, "potato")
         self.client.post(reverse("add_ingredient"), {"names": "potatoes, butter"})
         self.assertContains(self.client.get(reverse("home")), "Mash")
 
     def test_words_ending_in_s_that_are_not_plurals_stay_intact(self):
         Recipe.objects.all().delete()
         make_recipe("Dip bowl", "hummus", "asparagus")
-        self.assertEqual(normalise("Hummus"), "hummus")
-        self.assertEqual(normalise("Asparagus"), "asparagus")
+        self.assertEqual(resolve_ingredient("Hummus").name, "hummus")
+        self.assertEqual(resolve_ingredient("Asparagus").name, "asparagus")
 
         self.client.post(reverse("add_ingredient"), {"names": "Hummus, Asparagus"})
         self.assertEqual(
@@ -325,6 +325,123 @@ class PluralNormalisationTests(TestCase):
             ["asparagus", "hummus"],
         )
         self.assertContains(self.client.get(reverse("home")), "Dip bowl")
+
+    def test_plural_of_an_alias_resolves_to_canonical(self):  # with SCRUM-61
+        for raw, expected in [
+            ("Zucchinis", "courgette"),
+            ("scallions", "spring onion"),
+            ("eggplants", "aubergine"),
+            ("Garbanzo Beans", "chickpea"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(resolve_ingredient(raw).name, expected)
+        self.assertFalse(Ingredient.objects.filter(name__in=["zucchinis", "garbanzo beans"]).exists())
+
+    def test_saving_an_ingredient_keeps_its_name(self):
+        # Plural folding happens when resolving user input, not in save(), so
+        # creating "eggs" directly doesn't collide with the existing "egg".
+        self.assertEqual(Ingredient.objects.create(name=" Eggs ").name, "eggs")
+
+
+class IngredientAliasTests(TestCase):
+    """SCRUM-61: alternative ingredient names map to canonical ingredients."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="aliases", password="strong-password-123")
+        self.client.force_login(self.user)
+
+    def test_seeded_aliases_exist(self):
+        self.assertGreaterEqual(IngredientAlias.objects.count(), 9)
+        self.assertEqual(IngredientAlias.objects.get(alias="zucchini").ingredient.name, "courgette")
+        self.assertEqual(IngredientAlias.objects.get(alias="eggplant").ingredient.name, "aubergine")
+        self.assertEqual(IngredientAlias.objects.get(alias="cilantro").ingredient.name, "coriander")
+        self.assertEqual(IngredientAlias.objects.get(alias="scallion").ingredient.name, "spring onion")
+        self.assertEqual(IngredientAlias.objects.get(alias="garbanzo bean").ingredient.name, "chickpea")
+
+    def test_adding_zucchini_stores_courgette_and_matches_recipe(self):
+        make_recipe("Roasted courgette", "courgette", "olive oil")
+        self.client.post(reverse("add_ingredient"), {"names": "Zucchini, olive oil"})
+
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["courgette", "olive oil"],
+        )
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, "Roasted courgette")
+
+    def test_alias_lookup_is_case_and_whitespace_insensitive(self):
+        for raw, expected in [
+            ("  ZUCCHINI ", "courgette"),
+            ("Eggplant", "aubergine"),
+            ("  cIlAnTrO  ", "coriander"),
+            ("Scallion", "spring onion"),
+            ("GARBANZO BEAN", "chickpea"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(resolve_ingredient(raw).name, expected)
+
+    def test_bell_pepper_is_not_an_alias(self):
+        # The recipe data uses "bell pepper"; mapping it to "pepper" would stop
+        # those recipes ever matching, and "pepper" is ambiguous with black pepper.
+        self.assertFalse(IngredientAlias.objects.filter(alias="bell pepper").exists())
+        self.assertEqual(resolve_ingredient("Bell Pepper").name, "bell pepper")
+
+    def test_adding_alias_and_canonical_does_not_duplicate_pantry_item(self):
+        self.client.post(reverse("add_ingredient"), {"names": "Zucchini, courgette"})
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["courgette"],
+        )
+
+    def test_autocomplete_includes_aliases(self):  # with SCRUM-60's search endpoint
+        def search(q):
+            return self.client.get(reverse("search_ingredients"), {"q": q}).json()["results"]
+
+        self.assertIn("zucchini", search("zuc"))
+        self.assertIn("courgette", search("cour"))
+        self.assertIn("cilantro", search("CIL"))
+        self.assertEqual(search("ilan"), ["cilantro"])  # contains-match on aliases too
+
+
+class IngredientSearchTests(TestCase):
+    """SCRUM-60: ingredient search endpoint and 2-character autocomplete."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="searcher", password="strong-password-123")
+        self.client.force_login(self.user)
+        Ingredient.objects.all().delete()
+        for name in ("tomato", "tofu", "potato", "butter", "avocado"):
+            Ingredient.objects.create(name=name)
+
+    def test_search_requires_login(self):
+        self.client.logout()
+        resp = self.client.get(reverse("search_ingredients"), {"q": "to"})
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('search_ingredients')}%3Fq%3Dto")
+
+    def test_fewer_than_two_characters_returns_nothing(self):
+        for q in ("", "t", " t "):
+            with self.subTest(q=q):
+                resp = self.client.get(reverse("search_ingredients"), {"q": q})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json(), {"results": []})
+
+    def test_matches_istartswith_then_icontains_case_insensitively(self):
+        resp = self.client.get(reverse("search_ingredients"), {"q": "  TO "})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"results": ["tofu", "tomato", "potato"]})
+
+    def test_results_limited_to_ten(self):
+        for i in range(15):
+            Ingredient.objects.create(name=f"chili {i:02}")
+        resp = self.client.get(reverse("search_ingredients"), {"q": "ch"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.json()["results"]), 10)
+
+    def test_home_datalist_starts_empty_and_loads_search_script(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<datalist id="known"></datalist>', html=True)
+        self.assertNotContains(resp, '<option value="tomato">')
+        self.assertContains(resp, reverse("search_ingredients"))
 
 
 class MatchingTests(TestCase):
@@ -441,8 +558,8 @@ class SuggestionsUpdateTests(TestCase):
 class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
-    # session + user + pantry list + matching recipes + their ingredients + autocomplete list
-    HOME_QUERIES = 6
+    # session + user + pantry list + matching recipes + their ingredients
+    HOME_QUERIES = 5
 
     def setUp(self):
         self.user = User.objects.create_user(username="perf", password="strong-password-123")

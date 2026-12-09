@@ -5,20 +5,20 @@ from django.db import models
 
 
 def normalise(name):
-    cleaned = name.strip().lower()
-    if not cleaned:
-        return ""
+    return name.strip().lower()
+
+
+def singular_candidates(cleaned):
+    """SCRUM-62: `cleaned` plus its simple -es/-s singulars, most literal first.
+
+    "tomatoes" -> ["tomatoes", "tomato", "tomatoe"]. Only a candidate that
+    already exists is ever used, so words like "hummus" are left alone.
+    """
     candidates = [cleaned]
     for suffix in ("es", "s"):
         if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
             candidates.append(cleaned[: -len(suffix)])
-    if len(candidates) == 1:
-        return cleaned
-    existing = set(Ingredient.objects.filter(name__in=candidates).values_list("name", flat=True))
-    for candidate in candidates:
-        if candidate in existing:
-            return candidate
-    return cleaned
+    return candidates
 
 
 class IngredientManager(models.Manager):
@@ -42,6 +42,45 @@ class Ingredient(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class IngredientAlias(models.Model):
+    """Alternative name that maps to a canonical Ingredient."""
+    alias = models.CharField(max_length=100, unique=True)
+    ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE, related_name="aliases")
+
+    class Meta:
+        verbose_name_plural = "ingredient aliases"
+
+    def save(self, *args, **kwargs):
+        self.alias = normalise(self.alias)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.alias} -> {self.ingredient.name}"
+
+
+def resolve_ingredient(name):
+    """Return the canonical Ingredient for `name`.
+
+    Tries the name as typed, then its simple singulars (SCRUM-62), each as an
+    alias (SCRUM-61) and as an ingredient, so "zucchinis" -> courgette and
+    "eggs" -> egg. Creates a new ingredient only if nothing matches.
+    """
+    cleaned = normalise(name)
+    candidates = singular_candidates(cleaned)
+    aliases = {
+        a.alias: a.ingredient
+        for a in IngredientAlias.objects.select_related("ingredient").filter(alias__in=candidates)
+    }
+    ingredients = {i.name: i for i in Ingredient.objects.filter(name__in=candidates)}
+    for candidate in candidates:
+        if candidate in aliases:
+            return aliases[candidate]
+        if candidate in ingredients:
+            return ingredients[candidate]
+    ingredient, _ = Ingredient.objects.get_or_create(name=cleaned)
+    return ingredient
 
 
 class PantryItem(models.Model):
