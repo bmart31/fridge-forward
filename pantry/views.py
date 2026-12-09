@@ -3,6 +3,7 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
@@ -95,9 +96,16 @@ def search_ingredients(request):
         return JsonResponse({"results": []})
 
     # SCRUM-61: aliases are suggested too, so "zuc" offers "zucchini".
+    # SCRUM-77: only curated ingredients (or those used in a recipe / alias) are offered.
     # Names starting with the text come first, then names containing it.
     limit = 10
-    names = Ingredient.objects.values_list("name", flat=True)
+    names = (
+        Ingredient.objects.filter(
+            Q(is_curated=True) | Q(recipes__isnull=False) | Q(aliases__isnull=False)
+        )
+        .distinct()
+        .values_list("name", flat=True)
+    )
     aliases = IngredientAlias.objects.values_list("alias", flat=True)
     starts = sorted(
         set(names.filter(name__istartswith=q).order_by("name")[:limit])

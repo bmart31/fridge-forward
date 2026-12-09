@@ -2,253 +2,295 @@
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "apple"
+      "name": "apple",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "avocado"
+      "name": "avocado",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "baked beans"
+      "name": "baked beans",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "banana"
+      "name": "banana",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "bell pepper"
+      "name": "bell pepper",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "bread"
+      "name": "bread",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "butter"
+      "name": "butter",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "carrot"
+      "name": "carrot",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "cheese"
+      "name": "cheese",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "chicken"
+      "name": "chicken",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "chickpea"
+      "name": "chickpea",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "cocoa powder"
+      "name": "cocoa powder",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "cucumber"
+      "name": "cucumber",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "egg"
+      "name": "egg",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "feta"
+      "name": "feta",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "flour"
+      "name": "flour",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "garlic"
+      "name": "garlic",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "honey"
+      "name": "honey",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "lemon"
+      "name": "lemon",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "lime"
+      "name": "lime",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "mayonnaise"
+      "name": "mayonnaise",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "milk"
+      "name": "milk",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "oats"
+      "name": "oats",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "olive oil"
+      "name": "olive oil",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "onion"
+      "name": "onion",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "orange"
+      "name": "orange",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "pasta"
+      "name": "pasta",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "peanut butter"
+      "name": "peanut butter",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "pesto"
+      "name": "pesto",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "potato"
+      "name": "potato",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "red lentil"
+      "name": "red lentil",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "rice"
+      "name": "rice",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "salt"
+      "name": "salt",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "soy sauce"
+      "name": "soy sauce",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "sugar"
+      "name": "sugar",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "sweetcorn"
+      "name": "sweetcorn",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "tahini"
+      "name": "tahini",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "tomato"
+      "name": "tomato",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "tortilla"
+      "name": "tortilla",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "tuna"
+      "name": "tuna",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "vegetable stock"
+      "name": "vegetable stock",
+      "is_curated": true
     }
   },
   {
     "model": "pantry.ingredient",
     "fields": {
-      "name": "yoghurt"
+      "name": "yoghurt",
+      "is_curated": true
     }
   },
   {

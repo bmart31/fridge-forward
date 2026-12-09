@@ -33,6 +33,9 @@ class Ingredient(models.Model):
     # kitchen, so recipe matching treats them as always available (SR-3.1).
     # Editable in the Django admin.
     is_staple = models.BooleanField(default=False)
+    # SCRUM-77: only curated ingredients (from fixtures/admin/recipes) are
+    # offered in autocomplete; user-typed typos stay uncurated.
+    is_curated = models.BooleanField(default=False)
 
     objects = IngredientManager()
 
@@ -83,7 +86,7 @@ def resolve_ingredient(name):
             return aliases[candidate]
         if candidate in ingredients:
             return ingredients[candidate]
-    ingredient, _ = Ingredient.objects.get_or_create(name=cleaned)
+    ingredient, _ = Ingredient.objects.get_or_create(name=cleaned, defaults={"is_curated": False})
     return ingredient
 
 

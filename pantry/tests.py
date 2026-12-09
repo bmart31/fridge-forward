@@ -411,7 +411,7 @@ class IngredientSearchTests(TestCase):
         self.client.force_login(self.user)
         Ingredient.objects.all().delete()
         for name in ("tomato", "tofu", "potato", "butter", "avocado"):
-            Ingredient.objects.create(name=name)
+            Ingredient.objects.create(name=name, is_curated=True)
 
     def test_search_requires_login(self):
         self.client.logout()
@@ -432,7 +432,7 @@ class IngredientSearchTests(TestCase):
 
     def test_results_limited_to_ten(self):
         for i in range(15):
-            Ingredient.objects.create(name=f"chili {i:02}")
+            Ingredient.objects.create(name=f"chili {i:02}", is_curated=True)
         resp = self.client.get(reverse("search_ingredients"), {"q": "ch"})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.json()["results"]), 10)
@@ -852,3 +852,57 @@ class SingularSeedTests(TestCase):
         names = set(Ingredient.objects.values_list("name", flat=True))
         self.assertTrue({"egg", "tomato"} <= names)
         self.assertFalse({"eggs", "tomatoes"} & names)
+
+
+class CuratedAutocompleteTests(TestCase):
+    """SCRUM-77: user-typed unknown ingredients stay uncurated and out of autocomplete."""
+
+    def setUp(self):
+        self.user_a = User.objects.create_user(username="user_a", password="strong-password-123")
+        self.user_b = User.objects.create_user(username="user_b", password="strong-password-123")
+
+    def test_user_typed_unknown_ingredient_not_suggested_to_other_users(self):
+        call_command("loaddata", "recipes", verbosity=0)
+
+        self.client.force_login(self.user_a)
+        self.client.post(reverse("add_ingredient"), {"names": "chiken, asdf"})
+        self.assertFalse(Ingredient.objects.get(name="chiken").is_curated)
+        self.assertFalse(Ingredient.objects.get(name="asdf").is_curated)
+
+        self.client.force_login(self.user_b)
+        chi_results = self.client.get(reverse("search_ingredients"), {"q": "chi"}).json()["results"]
+        self.assertIn("chicken", chi_results)
+        self.assertNotIn("chiken", chi_results)
+
+        as_results = self.client.get(reverse("search_ingredients"), {"q": "as"}).json()["results"]
+        self.assertNotIn("asdf", as_results)
+
+    def test_fixture_recipe_and_alias_ingredients_are_suggested(self):
+        call_command("loaddata", "recipes", verbosity=0)
+        self.assertTrue(Ingredient.objects.get(name="chicken").is_curated)
+
+        make_recipe("Truffle pasta", "pasta", "truffle")
+
+        self.client.force_login(self.user_b)
+        tr_results = self.client.get(reverse("search_ingredients"), {"q": "tr"}).json()["results"]
+        self.assertIn("truffle", tr_results)
+
+        zuc_results = self.client.get(reverse("search_ingredients"), {"q": "zuc"}).json()["results"]
+        self.assertIn("zucchini", zuc_results)
+
+    def test_admin_added_ingredient_defaults_to_curated(self):
+        admin = User.objects.create_superuser(username="admin", password="strong-password-123")
+        self.client.force_login(admin)
+
+        add_url = reverse("admin:pantry_ingredient_add")
+        form_resp = self.client.get(add_url)
+        self.assertEqual(form_resp.status_code, 200)
+        self.assertContains(form_resp, 'name="is_curated"')
+
+        resp = self.client.post(add_url, {"name": "paprika", "is_curated": "on"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(Ingredient.objects.get(name="paprika").is_curated)
+
+        self.client.force_login(self.user_b)
+        results = self.client.get(reverse("search_ingredients"), {"q": "pap"}).json()["results"]
+        self.assertIn("paprika", results)
