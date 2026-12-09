@@ -1,4 +1,7 @@
 from django.contrib import messages
+from django.contrib.auth import login
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.forms import UserCreationForm
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -10,12 +13,6 @@ from .services import makeable_recipes
 def page_context(user):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
-    if not user.is_authenticated:
-        return {
-            "pantry": PantryItem.objects.none(),
-            "recipes": [],
-            "known_ingredients": Ingredient.objects.order_by("name"),
-        }
     return {
         "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
         "recipes": makeable_recipes(user=user),
@@ -35,16 +32,27 @@ def after_change(request):
     return redirect("home")
 
 
+def signup(request):
+    if request.method == "POST":
+        form = UserCreationForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            login(request, user)
+            return redirect("home")
+    else:
+        form = UserCreationForm()
+    return render(request, "registration/signup.html", {"form": form})
+
+
+@login_required
 @never_cache  # SR-2.5: the back button must not show out-of-date suggestions
 def home(request):
     return render(request, "pantry/home.html", page_context(request.user))
 
 
+@login_required
 @require_POST
 def add_ingredient(request):
-    if not request.user.is_authenticated:
-        return after_change(request)
-
     # KUR-04: one text box; comma-separated lets you add several at once.
     raw = request.POST.get("names", "")
     names = [name for name in (normalise(part) for part in raw.split(",")) if name]
@@ -60,10 +68,8 @@ def add_ingredient(request):
     return after_change(request)
 
 
+@login_required
 @require_POST
 def remove_ingredient(request, pk):
-    if not request.user.is_authenticated:
-        return after_change(request)
-
     get_object_or_404(PantryItem, pk=pk, user=request.user).delete()
     return after_change(request)

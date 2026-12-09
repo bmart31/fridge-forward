@@ -19,6 +19,78 @@ def make_recipe(name, *ingredients):
     return r
 
 
+class AuthTests(TestCase):
+    """SCRUM-47: user accounts, sign-up, login/logout, and per-user pantries."""
+
+    def test_logged_out_users_redirected_to_login(self):
+        resp = self.client.get(reverse("home"))
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('home')}")
+
+        post_resp = self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        self.assertRedirects(post_resp, f"{reverse('login')}?next={reverse('add_ingredient')}")
+
+    def test_header_links_reflect_auth_state(self):
+        login_page = self.client.get(reverse("login"))
+        self.assertContains(login_page, f'href="{reverse("login")}"')
+        self.assertContains(login_page, f'href="{reverse("signup")}"')
+        self.assertNotContains(login_page, "Log out")
+
+        user = User.objects.create_user(username="alice", password="strong-password-123")
+        self.client.force_login(user)
+        home_page = self.client.get(reverse("home"))
+        self.assertContains(home_page, f'action="{reverse("logout")}"')
+        self.assertContains(home_page, "Log out")
+
+    def test_signup_logout_and_login_keeps_ingredients(self):
+        signup_page = self.client.get(reverse("signup"))
+        self.assertEqual(signup_page.status_code, 200)
+
+        resp = self.client.post(
+            reverse("signup"),
+            {
+                "username": "alice",
+                "password1": "strong-password-123",
+                "password2": "strong-password-123",
+            },
+        )
+        self.assertRedirects(resp, reverse("home"))
+        self.assertTrue(User.objects.filter(username="alice").exists())
+
+        self.client.post(reverse("add_ingredient"), {"names": "tomato"})
+
+        logout_resp = self.client.post(reverse("logout"))
+        self.assertRedirects(logout_resp, reverse("login"))
+        self.assertRedirects(
+            self.client.get(reverse("home")),
+            f"{reverse('login')}?next={reverse('home')}",
+        )
+
+        login_resp = self.client.post(
+            reverse("login"),
+            {"username": "alice", "password": "strong-password-123"},
+        )
+        self.assertRedirects(login_resp, reverse("home"))
+        home_resp = self.client.get(reverse("home"))
+        self.assertContains(home_resp, "tomato")
+
+    def test_users_have_separate_pantries(self):
+        alice = User.objects.create_user(username="alice", password="strong-password-123")
+        bob = User.objects.create_user(username="bob", password="strong-password-123")
+
+        self.client.force_login(alice)
+        self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        alice_item = PantryItem.objects.get(user=alice)
+
+        self.client.force_login(bob)
+        bob_home = self.client.get(reverse("home"))
+        self.assertNotContains(bob_home, "<li>\n        egg")
+        self.assertEqual(bob_home.context["pantry"].count(), 0)
+
+        delete_resp = self.client.post(reverse("remove_ingredient", args=[alice_item.pk]))
+        self.assertEqual(delete_resp.status_code, 404)
+        self.assertTrue(PantryItem.objects.filter(pk=alice_item.pk).exists())
+
+
 class UserPantryTests(TestCase):
     """SCRUM-48: PantryItem is scoped per user and persists across sessions."""
 
@@ -53,16 +125,6 @@ class UserPantryTests(TestCase):
         self.assertEqual([r.name for r in alice_home.context["recipes"]], ["Omelette"])
         self.assertNotContains(alice_home, "Cheese toast")
 
-    def test_user_cannot_remove_another_users_ingredient(self):
-        self.client.force_login(self.alice)
-        self.client.post(reverse("add_ingredient"), {"names": "egg"})
-        alice_item = PantryItem.objects.get(user=self.alice)
-
-        self.client.force_login(self.bob)
-        resp = self.client.post(reverse("remove_ingredient", args=[alice_item.pk]))
-        self.assertEqual(resp.status_code, 404)
-        self.assertTrue(PantryItem.objects.filter(pk=alice_item.pk, user=self.alice).exists())
-
     def test_same_ingredient_can_be_owned_by_two_users(self):
         self.client.force_login(self.alice)
         self.client.post(reverse("add_ingredient"), {"names": "egg"})
@@ -80,9 +142,10 @@ class UserPantryTests(TestCase):
         self.client.post(reverse("add_ingredient"), {"names": "bread, cheese"})
         self.client.logout()
 
-        anon_home = self.client.get(reverse("home"))
-        self.assertEqual(anon_home.context["pantry"].count(), 0)
-        self.assertEqual(anon_home.context["recipes"], [])
+        self.assertRedirects(
+            self.client.get(reverse("home")),
+            f"{reverse('login')}?next={reverse('home')}",
+        )
 
         self.assertTrue(self.client.login(username="alice", password="strong-password-123"))
         alice_home = self.client.get(reverse("home"))
@@ -128,6 +191,32 @@ class AddIngredientTests(TestCase):
         item = PantryItem.objects.get(user=self.user)
         self.client.post(reverse("remove_ingredient", args=[item.pk]))
         self.assertFalse(PantryItem.objects.filter(user=self.user).exists())
+
+
+class IngredientListDisplayTests(TestCase):
+    """SCRUM-51: full ingredient list, count, alphabetical order, and empty state on home."""
+
+    def test_empty_state_shown_when_no_items(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, "My ingredients (0)")
+        self.assertContains(resp, "You haven't added any ingredients yet")
+        self.assertContains(resp, 'action="/add/"')
+        self.assertContains(resp, "You can make")
+
+    def test_list_count_alphabetical_order_and_suggestions_on_one_page(self):
+        make_recipe("Cheese toast", "bread", "cheese")
+        self.client.post(reverse("add_ingredient"), {"names": "zucchini, cheese, bread"})
+
+        resp = self.client.get(reverse("home"))
+        html = resp.content.decode()
+        self.assertContains(resp, "My ingredients (3)")
+        self.assertNotContains(resp, "You haven't added any ingredients yet")
+        pantry_ul = html.split("<ul>", 1)[1].split("</ul>", 1)[0]
+        self.assertLess(pantry_ul.index("bread"), pantry_ul.index("cheese"))
+        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("zucchini"))
+        self.assertContains(resp, 'action="/add/"')
+        self.assertContains(resp, "You can make")
+        self.assertContains(resp, "Cheese toast")
 
 
 class MatchingTests(TestCase):

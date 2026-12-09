@@ -14,12 +14,8 @@ def makeable_recipes(user=None):
 
     Returns an empty list if nothing matches.
     """
-    if user is not None:
-        if not user.is_authenticated:
-            return []
-        have = PantryItem.objects.filter(user=user).values("ingredient_id")
-    else:
-        have = PantryItem.objects.values("ingredient_id")
+    items = PantryItem.objects.filter(user=user) if user is not None else PantryItem.objects.all()
+    have = items.values("ingredient_id")
     return list(
         Recipe.objects.annotate(
             needed=Count("ingredients", distinct=True),
