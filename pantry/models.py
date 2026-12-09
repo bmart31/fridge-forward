@@ -5,7 +5,20 @@ from django.db import models
 
 
 def normalise(name):
-    return name.strip().lower()
+    cleaned = name.strip().lower()
+    if not cleaned:
+        return ""
+    candidates = [cleaned]
+    for suffix in ("es", "s"):
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
+            candidates.append(cleaned[: -len(suffix)])
+    if len(candidates) == 1:
+        return cleaned
+    existing = set(Ingredient.objects.filter(name__in=candidates).values_list("name", flat=True))
+    for candidate in candidates:
+        if candidate in existing:
+            return candidate
+    return cleaned
 
 
 class IngredientManager(models.Manager):

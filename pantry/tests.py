@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, PantryItem, Recipe
+from .models import Ingredient, PantryItem, Recipe, normalise
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -178,7 +178,7 @@ class AddIngredientTests(TestCase):
         self.client.post(reverse("add_ingredient"), {"names": " Eggs , milk,,eggs"})
         self.assertEqual(
             sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
-            ["eggs", "milk"],
+            ["egg", "milk"],
         )
 
     def test_empty_input_is_rejected(self):
@@ -254,6 +254,10 @@ class AddIngredientTests(TestCase):
 class IngredientListDisplayTests(TestCase):
     """SCRUM-51: full ingredient list, count, alphabetical order, and empty state on home."""
 
+    def setUp(self):
+        self.user = User.objects.create_user(username="display", password="strong-password-123")
+        self.client.force_login(self.user)
+
     def test_empty_state_shown_when_no_items(self):
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, "My ingredients (0)")
@@ -275,6 +279,52 @@ class IngredientListDisplayTests(TestCase):
         self.assertContains(resp, 'action="/add/"')
         self.assertContains(resp, "You can make")
         self.assertContains(resp, "Cheese toast")
+
+
+class PluralNormalisationTests(TestCase):
+    """SCRUM-62: simple plurals resolve to existing singular ingredients without breaking -s words."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="plurals", password="strong-password-123")
+        self.client.force_login(self.user)
+
+    def test_eggs_matches_egg_recipes(self):
+        Recipe.objects.all().delete()
+        make_recipe("Omelette", "egg", "butter")
+        self.client.post(reverse("add_ingredient"), {"names": "Eggs, butter"})
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["butter", "egg"],
+        )
+        self.assertContains(self.client.get(reverse("home")), "Omelette")
+
+    def test_tomatoes_normalises_to_tomato(self):
+        self.assertEqual(normalise("  Tomatoes "), "tomato")
+        self.client.post(reverse("add_ingredient"), {"names": "TOMATOES"})
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["tomato"],
+        )
+
+    def test_potatoes_normalises_to_potato_when_singular_exists(self):
+        Recipe.objects.all().delete()
+        make_recipe("Mash", "potato", "butter")
+        self.assertEqual(normalise("Potatoes"), "potato")
+        self.client.post(reverse("add_ingredient"), {"names": "potatoes, butter"})
+        self.assertContains(self.client.get(reverse("home")), "Mash")
+
+    def test_words_ending_in_s_that_are_not_plurals_stay_intact(self):
+        Recipe.objects.all().delete()
+        make_recipe("Dip bowl", "hummus", "asparagus")
+        self.assertEqual(normalise("Hummus"), "hummus")
+        self.assertEqual(normalise("Asparagus"), "asparagus")
+
+        self.client.post(reverse("add_ingredient"), {"names": "Hummus, Asparagus"})
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["asparagus", "hummus"],
+        )
+        self.assertContains(self.client.get(reverse("home")), "Dip bowl")
 
 
 class MatchingTests(TestCase):
