@@ -8,6 +8,19 @@ def normalise(name):
     return name.strip().lower()
 
 
+def singular_candidates(cleaned):
+    """SCRUM-62: `cleaned` plus its simple -es/-s singulars, most literal first.
+
+    "tomatoes" -> ["tomatoes", "tomato", "tomatoe"]. Only a candidate that
+    already exists is ever used, so words like "hummus" are left alone.
+    """
+    candidates = [cleaned]
+    for suffix in ("es", "s"):
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
+            candidates.append(cleaned[: -len(suffix)])
+    return candidates
+
+
 class IngredientManager(models.Manager):
     def get_by_natural_key(self, name):
         return self.get(name=normalise(name))
@@ -48,11 +61,24 @@ class IngredientAlias(models.Model):
 
 
 def resolve_ingredient(name):
-    """Return the canonical Ingredient for `name`, resolving any alias first."""
+    """Return the canonical Ingredient for `name`.
+
+    Tries the name as typed, then its simple singulars (SCRUM-62), each as an
+    alias (SCRUM-61) and as an ingredient, so "zucchinis" -> courgette and
+    "eggs" -> egg. Creates a new ingredient only if nothing matches.
+    """
     cleaned = normalise(name)
-    alias = IngredientAlias.objects.select_related("ingredient").filter(alias=cleaned).first()
-    if alias is not None:
-        return alias.ingredient
+    candidates = singular_candidates(cleaned)
+    aliases = {
+        a.alias: a.ingredient
+        for a in IngredientAlias.objects.select_related("ingredient").filter(alias__in=candidates)
+    }
+    ingredients = {i.name: i for i in Ingredient.objects.filter(name__in=candidates)}
+    for candidate in candidates:
+        if candidate in aliases:
+            return aliases[candidate]
+        if candidate in ingredients:
+            return ingredients[candidate]
     ingredient, _ = Ingredient.objects.get_or_create(name=cleaned)
     return ingredient
 

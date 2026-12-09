@@ -178,7 +178,7 @@ class AddIngredientTests(TestCase):
         self.client.post(reverse("add_ingredient"), {"names": " Eggs , milk,,eggs"})
         self.assertEqual(
             sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
-            ["eggs", "milk"],
+            ["egg", "milk"],
         )
 
     def test_empty_input_is_rejected(self):
@@ -279,6 +279,68 @@ class IngredientListDisplayTests(TestCase):
         self.assertContains(resp, 'action="/add/"')
         self.assertContains(resp, "You can make")
         self.assertContains(resp, "Cheese toast")
+
+
+class PluralNormalisationTests(TestCase):
+    """SCRUM-62: simple plurals resolve to existing singular ingredients without breaking -s words."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="plurals", password="strong-password-123")
+        self.client.force_login(self.user)
+
+    def test_eggs_matches_egg_recipes(self):
+        Recipe.objects.all().delete()
+        make_recipe("Omelette", "egg", "butter")
+        self.client.post(reverse("add_ingredient"), {"names": "Eggs, butter"})
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["butter", "egg"],
+        )
+        self.assertContains(self.client.get(reverse("home")), "Omelette")
+
+    def test_tomatoes_normalises_to_tomato(self):
+        self.assertEqual(resolve_ingredient("  Tomatoes ").name, "tomato")
+        self.client.post(reverse("add_ingredient"), {"names": "TOMATOES"})
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["tomato"],
+        )
+
+    def test_potatoes_normalises_to_potato_when_singular_exists(self):
+        Recipe.objects.all().delete()
+        make_recipe("Mash", "potato", "butter")
+        self.assertEqual(resolve_ingredient("Potatoes").name, "potato")
+        self.client.post(reverse("add_ingredient"), {"names": "potatoes, butter"})
+        self.assertContains(self.client.get(reverse("home")), "Mash")
+
+    def test_words_ending_in_s_that_are_not_plurals_stay_intact(self):
+        Recipe.objects.all().delete()
+        make_recipe("Dip bowl", "hummus", "asparagus")
+        self.assertEqual(resolve_ingredient("Hummus").name, "hummus")
+        self.assertEqual(resolve_ingredient("Asparagus").name, "asparagus")
+
+        self.client.post(reverse("add_ingredient"), {"names": "Hummus, Asparagus"})
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["asparagus", "hummus"],
+        )
+        self.assertContains(self.client.get(reverse("home")), "Dip bowl")
+
+    def test_plural_of_an_alias_resolves_to_canonical(self):  # with SCRUM-61
+        for raw, expected in [
+            ("Zucchinis", "courgette"),
+            ("scallions", "spring onion"),
+            ("eggplants", "aubergine"),
+            ("Garbanzo Beans", "chickpea"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(resolve_ingredient(raw).name, expected)
+        self.assertFalse(Ingredient.objects.filter(name__in=["zucchinis", "garbanzo beans"]).exists())
+
+    def test_saving_an_ingredient_keeps_its_name(self):
+        # Plural folding happens when resolving user input, not in save(), so
+        # creating "eggs" directly doesn't collide with the existing "egg".
+        self.assertEqual(Ingredient.objects.create(name=" Eggs ").name, "eggs")
 
 
 class IngredientAliasTests(TestCase):
