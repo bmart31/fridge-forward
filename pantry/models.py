@@ -134,6 +134,37 @@ class PantryItem(models.Model):
         return self.ingredient.name
 
 
+class MissingStaple(models.Model):
+    """SR-3.4: a staple this user has run out of (unticked in "Kitchen basics").
+
+    Staples are assumed available unless the user has a row here, so new users
+    start with every staple ticked, and staples added later in the admin are
+    ticked for everyone by default.
+    """
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="missing_staples",
+    )
+    ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "ingredient"], name="unique_user_missing_staple"),
+        ]
+
+    def __str__(self):
+        return f"{self.user} has no {self.ingredient.name}"
+
+
+def available_staples(user):
+    """SR-3.4: staples this user has. A queryset, so it can be used as a subquery."""
+    staples = Ingredient.objects.filter(is_staple=True)
+    if user is None:
+        return staples
+    return staples.exclude(pk__in=MissingStaple.objects.filter(user=user).values("ingredient_id"))
+
+
 class Recipe(models.Model):
     name = models.CharField(max_length=200)
     ingredients = models.ManyToManyField(Ingredient, related_name="recipes")

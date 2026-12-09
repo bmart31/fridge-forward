@@ -3,12 +3,13 @@ from io import StringIO
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, IngredientAlias, PantryItem, Recipe, resolve_ingredient
+from .models import Ingredient, IngredientAlias, MissingStaple, PantryItem, Recipe, resolve_ingredient
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -169,10 +170,38 @@ class AddIngredientTests(TestCase):
         self.assertContains(resp, '<label for="ingredient-input">Add an ingredient</label>', html=True)
 
     def test_add_one_item(self):  # KUR-01, KUR-04
-        self.client.post(reverse("add_ingredient"), {"names": "  Egg  "})
+        resp = self.client.post(reverse("add_ingredient"), {"names": "  Egg  "}, follow=True)
         self.assertEqual(
             list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
             ["egg"],
+        )
+        self.assertContains(resp, "Added egg")
+
+    def test_add_shows_confirmation_and_keeps_input_cleared_and_focused(self):
+        home_resp = self.client.get(reverse("home"))
+        self.assertContains(home_resp, 'id="ingredient-input"')
+        self.assertContains(home_resp, "autofocus")
+        self.assertContains(home_resp, '<button type="submit" class="btn btn-primary">Add</button>', html=True)
+        self.assertContains(home_resp, ".focus()")
+
+        resp = self.client.post(reverse("add_ingredient"), {"names": "tomato"}, follow=True)
+        self.assertRedirects(self.client.post(reverse("add_ingredient"), {"names": "garlic"}), reverse("home"))
+        self.assertContains(resp, "Added tomato")
+        self.assertContains(resp, "autofocus")
+        input_tag = resp.content.decode().split('id="ingredient-input"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("value=", input_tag)
+
+    def test_add_five_ingredients_sequentially_without_leaving_home(self):
+        ingredients = ["egg", "butter", "bread", "cheese", "tomato"]
+        for name in ingredients:
+            resp = self.client.post(reverse("add_ingredient"), {"names": name}, follow=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertContains(resp, f"Added {name}")
+            self.assertContains(resp, "autofocus")
+
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            sorted(ingredients),
         )
 
     def test_add_comma_separated_and_normalised(self):  # KUR-01, KUR-04
@@ -369,6 +398,11 @@ class IngredientAliasTests(TestCase):
         )
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, "Roasted courgette")
+
+    def test_confirmation_uses_canonical_name(self):  # with SCRUM-63's "Added ..." message
+        make_recipe("Courgette frittata", "courgette", "egg")  # so neither gets SR-4.7's "unused" note
+        resp =self.client.post(reverse("add_ingredient"), {"names": "Zucchini, eggs"}, follow=True)
+        self.assertContains(resp, "Added courgette, egg")
 
     def test_alias_lookup_is_case_and_whitespace_insensitive(self):
         for raw, expected in [
@@ -601,6 +635,105 @@ class StapleMatchingTests(TestCase):
             makeable_recipes(self.user)
 
 
+class PerUserStapleTests(TestCase):
+    """SCRUM-75 / SR-3.4: each user can untick staples they have run out of."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="cook", password="strong-password-123")
+        self.other = User.objects.create_user(username="other", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.fried_egg = make_recipe("Fried egg", "egg", "salt", "oil")
+        self.boiled_egg = make_recipe("Boiled egg", "egg", "water")
+        self.oil = Ingredient.objects.get(name="oil")
+        for u in (self.user, self.other):
+            PantryItem.objects.create(user=u, ingredient=Ingredient.objects.get(name="egg"))
+
+    def staple_ids(self, *names):
+        return [str(Ingredient.objects.get(name=n).pk) for n in names]
+
+    def save_staples(self, *ticked, **extra):
+        return self.client.post(reverse("update_staples"), {"staples": self.staple_ids(*ticked)}, **extra)
+
+    def test_sr_3_4_new_users_have_every_staple_ticked(self):
+        resp = self.client.get(reverse("home"))
+        self.assertEqual([s.name for s in resp.context["staples"]], ["oil", "pepper", "salt", "water"])
+        self.assertTrue(all(s.has_it for s in resp.context["staples"]))
+        self.assertContains(
+            resp,
+            f'<input type="checkbox" id="staple-{self.oil.pk}" name="staples" value="{self.oil.pk}" checked>',
+            html=True,
+        )
+        self.assertEqual(makeable_recipes(self.user), [self.boiled_egg, self.fried_egg])
+
+    def test_sr_3_4_unticking_oil_hides_recipes_that_need_oil(self):
+        resp = self.save_staples("pepper", "salt", "water")
+        self.assertRedirects(resp, reverse("home"))
+        self.assertEqual(list(MissingStaple.objects.filter(user=self.user).values_list("ingredient__name", flat=True)), ["oil"])
+        self.assertEqual(makeable_recipes(self.user), [self.boiled_egg])
+
+    def test_sr_3_4_other_users_are_unaffected(self):
+        self.save_staples("pepper", "salt", "water")
+        self.assertEqual(makeable_recipes(self.other), [self.boiled_egg, self.fried_egg])
+
+    def test_sr_3_4_unticked_staple_counts_again_if_added_to_pantry(self):
+        self.save_staples("pepper", "salt", "water")
+        PantryItem.objects.create(user=self.user, ingredient=self.oil)
+        self.assertIn(self.fried_egg, makeable_recipes(self.user))
+
+    def test_sr_3_4_reticking_restores_the_staple(self):
+        self.save_staples("pepper", "salt", "water")
+        self.save_staples("oil", "pepper", "salt", "water")
+        self.assertFalse(MissingStaple.objects.filter(user=self.user).exists())
+        self.assertIn(self.fried_egg, makeable_recipes(self.user))
+
+    def test_sr_3_4_unticking_everything_then_saving_again_is_idempotent(self):
+        self.save_staples()
+        self.save_staples()
+        self.assertEqual(MissingStaple.objects.filter(user=self.user).count(), 4)
+        self.assertEqual(makeable_recipes(self.user), [])
+
+    def test_sr_3_4_non_staple_and_junk_ids_are_ignored(self):
+        egg = Ingredient.objects.get(name="egg")
+        self.client.post(reverse("update_staples"), {"staples": self.staple_ids("oil", "pepper", "salt", "water") + [str(egg.pk), "abc"]})
+        self.assertFalse(MissingStaple.objects.filter(user=self.user).exists())
+
+    def test_sr_3_4_htmx_save_returns_updated_suggestions_and_unticked_box(self):
+        resp = self.save_staples("pepper", "salt", "water", HTTP_HX_REQUEST="true")
+        self.assertTemplateUsed(resp, "pantry/_fridge_and_suggestions.html")
+        self.assertNotContains(resp, "<h3>Fried egg</h3>", html=True)
+        self.assertContains(
+            resp,
+            f'<input type="checkbox" id="staple-{self.oil.pk}" name="staples" value="{self.oil.pk}">',
+            html=True,
+        )
+
+    def test_sr_3_4_form_works_without_javascript(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, f'action="{reverse("update_staples")}"')
+        self.assertContains(resp, '<noscript><button type="submit" class="btn btn-secondary">Save kitchen basics</button></noscript>', html=True)
+
+    def test_sr_3_4_card_only_greys_staples_the_user_has(self):
+        self.save_staples("pepper", "salt", "water")
+        PantryItem.objects.create(user=self.user, ingredient=self.oil)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<li class="staple">salt (staple)</li>', html=True)
+        self.assertContains(resp, "<li>oil</li>", html=True)
+
+    def test_sr_3_4_requires_login_and_post(self):
+        self.assertEqual(self.client.get(reverse("update_staples")).status_code, 405)
+        self.client.logout()
+        resp = self.save_staples()
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn(reverse("login"), resp.url)
+        self.assertFalse(MissingStaple.objects.exists())
+
+    def test_sr_3_4_query_count_unchanged(self):
+        self.save_staples("pepper", "salt", "water")
+        with self.assertNumQueries(2):
+            makeable_recipes(self.user)
+
+
 class NoRecipesMessageTests(TestCase):
     """SCRUM-57 / SR-3.2: a clear message, and no recipes, when nothing matches."""
 
@@ -715,8 +848,8 @@ class SuggestionsUpdateTests(TestCase):
 class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
-    # session + user + pantry list + matching recipes + their ingredients
-    HOME_QUERIES = 5
+    # session + user + kitchen basics (SR-3.4) + pantry list + matching recipes + their ingredients
+    HOME_QUERIES = 6
 
     def setUp(self):
         self.user = User.objects.create_user(username="perf", password="strong-password-123")
@@ -873,7 +1006,7 @@ class UnknownIngredientFeedbackTests(TestCase):
         self.assertContains(resp, f'action="{reverse("swap_ingredient", args=[item.pk])}"')
         self.assertContains(resp, 'name="replacement" value="chicken"')
         self.assertContains(resp, "Use chicken")
-        self.assertContains(resp, 'class="unused-ingredient"')
+        self.assertContains(resp, 'class="pantry-item unused-ingredient"')
         self.assertContains(resp, "not used in any recipe yet")
 
     def test_sr_4_7_one_click_swap_replaces_typo_with_suggested_ingredient(self):
@@ -953,7 +1086,7 @@ class UnknownIngredientFeedbackTests(TestCase):
                 self.assertNotContains(resp, 'role="alert"')
                 self.assertContains(resp, 'class="message message-info"')
                 self.assertContains(resp, "No recipes use it yet")
-                self.assertContains(resp, 'class="unused-ingredient"')
+                self.assertContains(resp, 'class="pantry-item unused-ingredient"')
                 self.assertContains(resp, "not used in any recipe yet")
                 msgs = list(resp.context["messages"])
                 self.assertTrue(msgs)
@@ -976,6 +1109,16 @@ class UnknownIngredientFeedbackTests(TestCase):
         )
         self.assertFalse(Ingredient.objects.filter(name="chiken").exists())
 
+    def test_sr_4_7_mixed_add_gives_one_feedback_line_per_item(self):  # with SCRUM-63 and SCRUM-75
+        make_recipe("Fried egg", "egg", "oil")
+        resp = self.client.post(reverse("add_ingredient"), {"names": "egg, chiken, saffron, salt"}, follow=True)
+        self.assertContains(resp, "Added egg, salt")  # known ingredients (staples included)
+        self.assertContains(resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(resp, "Added 'saffron'. No recipes use it yet")
+        self.assertNotContains(resp, "Added egg, chiken")
+        self.assertContains(resp, "Kitchen basics")  # SR-3.4 section still rendered alongside
+        self.assertContains(resp, "<h3>Fried egg</h3>", html=True)
+
     def test_sr_4_7_swap_requires_post_and_ignores_other_users_items(self):
         self.client.post(reverse("add_ingredient"), {"names": "chiken"})
         item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
@@ -986,3 +1129,47 @@ class UnknownIngredientFeedbackTests(TestCase):
         self.client.force_login(bob)
         self.client.post(reverse("swap_ingredient", args=[item.pk]), {"replacement": "chicken"})
         self.assertTrue(PantryItem.objects.filter(pk=item.pk, user=self.user, ingredient__name="chiken").exists())
+
+
+class AccessibilityAndStylingTests(TestCase):
+    """SCRUM-64: accessible base template, landmarks, skip link, and responsive CSS."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="a11y", password="strong-password-123")
+
+    def test_base_landmarks_lang_skip_link_and_stylesheet_on_pages(self):
+        for url in (reverse("login"), reverse("signup")):
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertTemplateUsed(resp, "pantry/base.html")
+                self.assertContains(resp, '<html lang="en">')
+                self.assertContains(resp, '<a class="skip-link" href="#main-content">Skip to content</a>', html=True)
+                self.assertContains(resp, "<header")
+                self.assertContains(resp, '<main id="main-content"')
+                self.assertContains(resp, "<footer")
+                self.assertContains(resp, 'href="/static/pantry/styles.css"')
+
+        self.client.force_login(self.user)
+        home_resp = self.client.get(reverse("home"))
+        self.assertEqual(home_resp.status_code, 200)
+        self.assertTemplateUsed(home_resp, "pantry/base.html")
+        self.assertTemplateUsed(home_resp, "pantry/home.html")
+        self.assertContains(home_resp, '<html lang="en">')
+        self.assertContains(home_resp, '<a class="skip-link" href="#main-content">Skip to content</a>', html=True)
+        self.assertContains(home_resp, "<header")
+        self.assertContains(home_resp, '<main id="main-content"')
+        self.assertContains(home_resp, "<footer")
+        self.assertContains(home_resp, 'href="/static/pantry/styles.css"')
+
+    def test_stylesheet_is_discoverable_and_defines_accessibility_rules(self):
+        css_path = finders.find("pantry/styles.css")
+        self.assertIsNotNone(css_path)
+        with open(css_path, encoding="utf-8") as fh:
+            css = fh.read()
+        self.assertIn("font-size: 1rem;", css)
+        self.assertIn(":focus-visible", css)
+        self.assertIn(".skip-link", css)
+        self.assertIn("@media (min-width:", css)
+        self.assertIn("min-height: 2.25rem;", css)
+        self.assertIn("min-height: 2.75rem;", css)

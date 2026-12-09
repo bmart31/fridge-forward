@@ -12,6 +12,7 @@ from django.views.decorators.http import require_GET, require_POST
 from .models import (
     Ingredient,
     IngredientAlias,
+    MissingStaple,
     PantryItem,
     Recipe,
     _find_known_ingredient,
@@ -23,10 +24,22 @@ from .models import (
 from .services import makeable_recipes
 
 
+def staples_for(user):
+    """SR-3.4: every staple, each annotated with whether this user has it."""
+    missing = MissingStaple.objects.filter(user=user, ingredient=OuterRef("pk"))
+    return list(
+        Ingredient.objects.filter(is_staple=True)
+        .annotate(has_it=~Exists(missing))
+        .order_by("name")
+    )
+
+
 def page_context(user, request=None):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
+    staples = staples_for(user)
     has_recipes = Recipe.ingredients.through.objects.filter(ingredient_id=OuterRef("ingredient_id"))
+    # SR-4.7: "Did you mean...?" prompts saved by add_ingredient, shown once.
     session = getattr(request, "session", None)
     suggestions = (
         session.pop("ingredient_suggestions")
@@ -41,6 +54,9 @@ def page_context(user, request=None):
             .order_by("ingredient__name")
         ),
         "recipes": makeable_recipes(user=user),
+        "staples": staples,
+        # Recipe cards grey out only the staples this user actually has.
+        "available_staple_ids": {s.pk for s in staples if s.has_it},
         "ingredient_suggestions": suggestions,
     }
 
@@ -87,6 +103,9 @@ def add_ingredient(request):
         messages.error(request, "Please enter at least one ingredient.")
         return after_change(request)
 
+    # Each added item gets one line of feedback: "Added ..." (SCRUM-63),
+    # a "Did you mean ...?" prompt, or a "no recipes use it yet" note (SR-4.7).
+    added = []
     suggestions = []
     seen_suggestion_ids = set()
 
@@ -119,12 +138,18 @@ def add_ingredient(request):
         if suggestion and item.pk not in seen_suggestion_ids:
             seen_suggestion_ids.add(item.pk)
             suggestions.append({"item_id": item.pk, "typed": name, "suggestion": suggestion})
-        elif not used_in_recipes:
+        elif not used_in_recipes and not ingredient.is_staple:
             messages.info(
                 request,
                 f"Added '{ingredient.name}'. No recipes use it yet, so it won't unlock any recipes for now.",
             )
+        else:
+            # Report the stored name, so "zucchini" says "Added courgette".
+            added.append(ingredient.name)
 
+    if added:
+        # SR-4.2 / SR-4.4: confirm what was added.
+        messages.success(request, f"Added {', '.join(added)}")
     if suggestions:
         request.session["ingredient_suggestions"] = suggestions
     return after_change(request)
@@ -170,6 +195,33 @@ def swap_ingredient(request, pk):
                 and not PantryItem.objects.filter(ingredient=old_ingredient).exists()
             ):
                 old_ingredient.delete()
+    return after_change(request)
+
+
+@login_required
+@require_POST
+def update_staples(request):
+    """SR-3.4: save which staples ("Kitchen basics") this user has.
+
+    The form sends the ids of the ticked staples; every other staple is
+    recorded as missing. Ids that aren't staples are ignored.
+    """
+    ticked = set()
+    for value in request.POST.getlist("staples"):
+        try:
+            ticked.add(int(value))
+        except ValueError:
+            continue
+    staple_ids = set(Ingredient.objects.filter(is_staple=True).values_list("pk", flat=True))
+    missing = staple_ids - ticked
+    with transaction.atomic():
+        MissingStaple.objects.filter(user=request.user).exclude(ingredient_id__in=missing).delete()
+        already = set(
+            MissingStaple.objects.filter(user=request.user).values_list("ingredient_id", flat=True)
+        )
+        MissingStaple.objects.bulk_create(
+            MissingStaple(user=request.user, ingredient_id=pk) for pk in missing - already
+        )
     return after_change(request)
 
 

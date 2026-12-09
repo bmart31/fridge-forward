@@ -207,6 +207,7 @@ fridge-forward/
 | `/` | GET | `home` | Shows the pantry, the add box and matching recipes |
 | `/add/` | POST | `add_ingredient` | Adds one or more comma-separated ingredients, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
 | `/remove/<id>/` | POST | `remove_ingredient` | Removes a pantry item, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
+| `/staples/` | POST | `update_staples` | Saves which "Kitchen basics" (staples) the user has, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
 | `/admin/` | GET/POST | Django admin | Manage recipes and ingredients |
 
 The add and remove routes use the standard *Post/Redirect/Get* pattern: they change data and then redirect, so refreshing the page never re-submits a form.
@@ -253,7 +254,9 @@ for each recipe, count:
 keep it if needed > 0 and matched == needed
 ```
 
-A recipe is offered **only** if every ingredient it needs is in the pantry. Recipes with no ingredients are never offered. Extra ingredients in the pantry don't matter. Results are sorted by name.
+A recipe is offered **only** if every ingredient it needs is in the pantry. Recipes with no ingredients are never offered.
+
+**Staples (SR-3.1, SR-3.3, SR-3.4).** Ingredients marked `is_staple` in the admin (salt, pepper, oil, water by default) count as available without being in the pantry. Each user can untick any staple they've run out of in the **Kitchen basics** section of the home page. This is stored as a `MissingStaple` row, and from then on that staple must be in their pantry like any other ingredient. New users have no `MissingStaple` rows, so every staple starts ticked. Both checks are subqueries, so matching is still at most 2 queries. Extra ingredients in the pantry don't matter. Results are sorted by name.
 
 Only the matching recipes are fetched, and their ingredients are loaded with one `prefetch_related` query. `makeable_recipes()` therefore takes **at most 2 queries** and the home page **4 queries**, however many recipes there are. `PerformanceTests` checks this with `assertNumQueries`.
 
@@ -276,7 +279,14 @@ The command creates dummy recipes inside a transaction and rolls it back afterwa
 
 ### Adding ingredients (KUR-04)
 
-`add_ingredient` splits the input on commas, normalises each part, skips blanks, then uses `get_or_create` for both the `Ingredient` and the `PantryItem`. Adding something you already have does nothing. Adding a brand-new name creates it, even if no recipe uses it yet.
+**Click path (3 or fewer taps/clicks from home):**
+1. Tap or click the **Add an ingredient** input box *(already focused on page load via `autofocus`)*.
+2. Type the ingredient name (e.g. `tomato`).
+3. Tap **Add** or press **Enter**.
+
+After submitting, the page stays on `/` with a confirmation message (e.g. `"Added tomato"`), the input cleared, and focus kept on `#ingredient-input` so further ingredients can be added consecutively using only typing + **Enter**.
+
+`add_ingredient` splits the input on commas, normalises each part, skips blanks, then stores a `PantryItem` per user (reporting `"<Name> is already in your list"` on duplicates). Adding a brand-new name creates the `Ingredient` even if no recipe uses it yet.
 
 The input box offers autocomplete through an HTML `<datalist>` filled with every known ingredient. This needs no JavaScript.
 
