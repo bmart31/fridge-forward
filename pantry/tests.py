@@ -188,6 +188,37 @@ class AddIngredientTests(TestCase):
                 self.assertFalse(PantryItem.objects.filter(user=self.user).exists())
                 self.assertContains(resp, "Please enter at least one ingredient.")
 
+    def test_duplicate_ingredient_shows_message_and_keeps_one_entry(self):
+        self.client.post(reverse("add_ingredient"), {"names": "tomato"})
+        resp = self.client.post(reverse("add_ingredient"), {"names": "tomato"}, follow=True)
+        self.assertEqual(PantryItem.objects.filter(ingredient__name="tomato").count(), 1)
+        self.assertContains(resp, "Tomato is already in your list")
+
+    def test_duplicate_check_ignores_capitalisation_and_whitespace(self):
+        self.client.post(reverse("add_ingredient"), {"names": "tomato"})
+        for variant in ("Tomato", " tomato ", "TOMATO"):
+            with self.subTest(variant=variant):
+                resp = self.client.post(reverse("add_ingredient"), {"names": variant}, follow=True)
+                self.assertEqual(PantryItem.objects.filter(ingredient__name="tomato").count(), 1)
+                self.assertContains(resp, "Tomato is already in your list")
+
+        htmx_resp = self.client.post(
+            reverse("add_ingredient"),
+            {"names": "  ToMaTo  "},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(htmx_resp.status_code, 200)
+        self.assertEqual(PantryItem.objects.filter(ingredient__name="tomato").count(), 1)
+        self.assertContains(htmx_resp, "Tomato is already in your list")
+
+    def test_duplicate_check_is_per_user(self):
+        self.client.post(reverse("add_ingredient"), {"names": "tomato"})
+        other = User.objects.create_user(username="other", password="strong-password-123")
+        self.client.force_login(other)
+        resp = self.client.post(reverse("add_ingredient"), {"names": "tomato"}, follow=True)
+        self.assertNotContains(resp, "already in your list")
+        self.assertTrue(PantryItem.objects.filter(user=other, ingredient__name="tomato").exists())
+
     def test_remove(self):
         self.client.post(reverse("add_ingredient"), {"names": "tomato"})
         item = PantryItem.objects.get(user=self.user)

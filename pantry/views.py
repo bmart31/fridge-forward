@@ -2,6 +2,7 @@ from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
+from django.db import IntegrityError, transaction
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
@@ -64,7 +65,11 @@ def add_ingredient(request):
 
     for name in names:
         ingredient, _ = Ingredient.objects.get_or_create(name=name)
-        PantryItem.objects.get_or_create(user=request.user, ingredient=ingredient)
+        try:
+            with transaction.atomic():
+                PantryItem.objects.create(user=request.user, ingredient=ingredient)
+        except IntegrityError:  # SCRUM-50: unique_user_ingredient
+            messages.info(request, f"{name.capitalize()} is already in your list")
     return after_change(request)
 
 
