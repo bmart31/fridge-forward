@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, PantryItem, Recipe
+from .models import Ingredient, IngredientAlias, PantryItem, Recipe, resolve_ingredient
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -131,6 +131,10 @@ class AddIngredientTests(TestCase):
 class IngredientListDisplayTests(TestCase):
     """SCRUM-51: full ingredient list, count, alphabetical order, and empty state on home."""
 
+    def setUp(self):
+        self.user = User.objects.create_user(username="display", password="strong-password-123")
+        self.client.force_login(self.user)
+
     def test_empty_state_shown_when_no_items(self):
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, "My ingredients (0)")
@@ -148,10 +152,61 @@ class IngredientListDisplayTests(TestCase):
         self.assertNotContains(resp, "You haven't added any ingredients yet")
         pantry_ul = html.split("<ul>", 1)[1].split("</ul>", 1)[0]
         self.assertLess(pantry_ul.index("bread"), pantry_ul.index("cheese"))
-        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("zucchini"))
+        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("courgette"))
         self.assertContains(resp, 'action="/add/"')
         self.assertContains(resp, "You can make")
         self.assertContains(resp, "Cheese toast")
+
+
+class IngredientAliasTests(TestCase):
+    """SCRUM-61: alternative ingredient names map to canonical ingredients."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="aliases", password="strong-password-123")
+        self.client.force_login(self.user)
+
+    def test_seeded_aliases_exist(self):
+        self.assertGreaterEqual(IngredientAlias.objects.count(), 10)
+        self.assertEqual(IngredientAlias.objects.get(alias="zucchini").ingredient.name, "courgette")
+        self.assertEqual(IngredientAlias.objects.get(alias="eggplant").ingredient.name, "aubergine")
+        self.assertEqual(IngredientAlias.objects.get(alias="cilantro").ingredient.name, "coriander")
+        self.assertEqual(IngredientAlias.objects.get(alias="scallion").ingredient.name, "spring onion")
+        self.assertEqual(IngredientAlias.objects.get(alias="bell pepper").ingredient.name, "pepper")
+
+    def test_adding_zucchini_stores_courgette_and_matches_recipe(self):
+        make_recipe("Roasted courgette", "courgette", "olive oil")
+        self.client.post(reverse("add_ingredient"), {"names": "Zucchini, olive oil"})
+
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["courgette", "olive oil"],
+        )
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, "Roasted courgette")
+
+    def test_alias_lookup_is_case_and_whitespace_insensitive(self):
+        for raw, expected in [
+            ("  ZUCCHINI ", "courgette"),
+            ("Eggplant", "aubergine"),
+            ("  cIlAnTrO  ", "coriander"),
+            ("Scallion", "spring onion"),
+            ("BELL PEPPER", "pepper"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(resolve_ingredient(raw).name, expected)
+
+    def test_adding_alias_and_canonical_does_not_duplicate_pantry_item(self):
+        self.client.post(reverse("add_ingredient"), {"names": "Zucchini, courgette"})
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["courgette"],
+        )
+
+    def test_autocomplete_includes_aliases(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<option value="zucchini">', html=False)
+        self.assertContains(resp, '<option value="courgette">', html=False)
+        self.assertContains(resp, '<option value="cilantro">', html=False)
 
 
 class MatchingTests(TestCase):

@@ -10,7 +10,7 @@
   {% endif %}
 
   <datalist id="known">
-    {% for i in known_ingredients %}<option value="{{ i.name }}">{% endfor %}
+    {% for name in known_ingredients %}<option value="{{ name }}">{% endfor %}
   </datalist>
 
   <section aria-labelledby="my-ingredients-heading">

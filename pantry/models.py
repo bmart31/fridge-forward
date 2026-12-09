@@ -31,6 +31,32 @@ class Ingredient(models.Model):
         return self.name
 
 
+class IngredientAlias(models.Model):
+    """Alternative name that maps to a canonical Ingredient."""
+    alias = models.CharField(max_length=100, unique=True)
+    ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE, related_name="aliases")
+
+    class Meta:
+        verbose_name_plural = "ingredient aliases"
+
+    def save(self, *args, **kwargs):
+        self.alias = normalise(self.alias)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.alias} -> {self.ingredient.name}"
+
+
+def resolve_ingredient(name):
+    """Return the canonical Ingredient for `name`, resolving any alias first."""
+    cleaned = normalise(name)
+    alias = IngredientAlias.objects.select_related("ingredient").filter(alias=cleaned).first()
+    if alias is not None:
+        return alias.ingredient
+    ingredient, _ = Ingredient.objects.get_or_create(name=cleaned)
+    return ingredient
+
+
 class PantryItem(models.Model):
     """KUR-01: an ingredient the user currently has."""
     user = models.ForeignKey(
