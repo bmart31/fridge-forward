@@ -8,7 +8,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Ingredient, PantryItem, normalise
+from .models import Ingredient, IngredientAlias, PantryItem, normalise, resolve_ingredient
 from .services import makeable_recipes
 
 
@@ -64,12 +64,12 @@ def add_ingredient(request):
         return after_change(request)
 
     for name in names:
-        ingredient, _ = Ingredient.objects.get_or_create(name=name)
+        ingredient = resolve_ingredient(name)  # SCRUM-61: e.g. zucchini -> courgette
         try:
             with transaction.atomic():
                 PantryItem.objects.create(user=request.user, ingredient=ingredient)
         except IntegrityError:  # SCRUM-50: unique_user_ingredient
-            messages.info(request, f"{name.capitalize()} is already in your list")
+            messages.info(request, f"{ingredient.name.capitalize()} is already in your list")
     return after_change(request)
 
 
@@ -94,20 +94,20 @@ def search_ingredients(request):
     if len(q) < 2:
         return JsonResponse({"results": []})
 
+    # SCRUM-61: aliases are suggested too, so "zuc" offers "zucchini".
+    # Names starting with the text come first, then names containing it.
     limit = 10
-    starts = list(
-        Ingredient.objects.filter(name__istartswith=q)
-        .order_by("name")
-        .values_list("name", flat=True)[:limit]
+    names = Ingredient.objects.values_list("name", flat=True)
+    aliases = IngredientAlias.objects.values_list("alias", flat=True)
+    starts = sorted(
+        set(names.filter(name__istartswith=q).order_by("name")[:limit])
+        | set(aliases.filter(alias__istartswith=q).order_by("alias")[:limit])
     )
-    if len(starts) < limit:
-        contains = list(
-            Ingredient.objects.filter(name__icontains=q)
-            .exclude(name__istartswith=q)
-            .order_by("name")
-            .values_list("name", flat=True)[: limit - len(starts)]
+    results = starts[:limit]
+    if len(results) < limit:
+        contains = sorted(
+            set(names.filter(name__icontains=q).exclude(name__istartswith=q).order_by("name")[:limit])
+            | set(aliases.filter(alias__icontains=q).exclude(alias__istartswith=q).order_by("alias")[:limit])
         )
-        results = starts + contains
-    else:
-        results = starts
+        results += contains[: limit - len(results)]
     return JsonResponse({"results": results})
