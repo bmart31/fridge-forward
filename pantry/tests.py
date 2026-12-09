@@ -168,10 +168,38 @@ class AddIngredientTests(TestCase):
         self.assertContains(resp, '<label for="ingredient-input">Add an ingredient</label>', html=True)
 
     def test_add_one_item(self):  # KUR-01, KUR-04
-        self.client.post(reverse("add_ingredient"), {"names": "  Egg  "})
+        resp = self.client.post(reverse("add_ingredient"), {"names": "  Egg  "}, follow=True)
         self.assertEqual(
             list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
             ["egg"],
+        )
+        self.assertContains(resp, "Added egg")
+
+    def test_add_shows_confirmation_and_keeps_input_cleared_and_focused(self):
+        home_resp = self.client.get(reverse("home"))
+        self.assertContains(home_resp, 'id="ingredient-input"')
+        self.assertContains(home_resp, "autofocus")
+        self.assertContains(home_resp, '<button type="submit">Add</button>', html=True)
+        self.assertContains(home_resp, ".focus()")
+
+        resp = self.client.post(reverse("add_ingredient"), {"names": "tomato"}, follow=True)
+        self.assertRedirects(self.client.post(reverse("add_ingredient"), {"names": "garlic"}), reverse("home"))
+        self.assertContains(resp, "Added tomato")
+        self.assertContains(resp, "autofocus")
+        input_tag = resp.content.decode().split('id="ingredient-input"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("value=", input_tag)
+
+    def test_add_five_ingredients_sequentially_without_leaving_home(self):
+        ingredients = ["egg", "butter", "bread", "cheese", "tomato"]
+        for name in ingredients:
+            resp = self.client.post(reverse("add_ingredient"), {"names": name}, follow=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertContains(resp, f"Added {name}")
+            self.assertContains(resp, "autofocus")
+
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            sorted(ingredients),
         )
 
     def test_add_comma_separated_and_normalised(self):  # KUR-01, KUR-04
@@ -253,6 +281,10 @@ class AddIngredientTests(TestCase):
 
 class IngredientListDisplayTests(TestCase):
     """SCRUM-51: full ingredient list, count, alphabetical order, and empty state on home."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="display", password="strong-password-123")
+        self.client.force_login(self.user)
 
     def test_empty_state_shown_when_no_items(self):
         resp = self.client.get(reverse("home"))

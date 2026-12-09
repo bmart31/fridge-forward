@@ -63,13 +63,17 @@ def add_ingredient(request):
         messages.error(request, "Please enter at least one ingredient.")
         return after_change(request)
 
+    added = []
     for name in names:
         ingredient, _ = Ingredient.objects.get_or_create(name=name)
         try:
             with transaction.atomic():
                 PantryItem.objects.create(user=request.user, ingredient=ingredient)
+                added.append(name)
         except IntegrityError:  # SCRUM-50: unique_user_ingredient
             messages.info(request, f"{name.capitalize()} is already in your list")
+    if added:
+        messages.success(request, f"Added {', '.join(added)}")
     return after_change(request)
 
 

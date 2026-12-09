@@ -5,10 +5,10 @@
   {# Works as a normal form without JavaScript; with HTMX it updates the page in place (SR-2.5). #}
   <form method="post" action="{% url 'add_ingredient' %}"
         hx-post="{% url 'add_ingredient' %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML"
-        hx-on::after-request="if (event.detail.successful) this.reset()">
+        hx-on::after-request="if (event.detail.successful) { this.reset(); document.getElementById('ingredient-input').focus(); }">
     {% csrf_token %}
     <label for="ingredient-input">Add an ingredient</label>
-    <input id="ingredient-input" name="names" list="known" placeholder="e.g. eggs, milk, cheese" autofocus autocomplete="off">
+    <input id="ingredient-input" type="text" name="names" list="known" placeholder="e.g. eggs, milk, cheese" autofocus autocomplete="off">
     <button type="submit">Add</button>
   </form>
 

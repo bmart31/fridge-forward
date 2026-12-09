@@ -276,7 +276,14 @@ The command creates dummy recipes inside a transaction and rolls it back afterwa
 
 ### Adding ingredients (KUR-04)
 
-`add_ingredient` splits the input on commas, normalises each part, skips blanks, then uses `get_or_create` for both the `Ingredient` and the `PantryItem`. Adding something you already have does nothing. Adding a brand-new name creates it, even if no recipe uses it yet.
+**Click path (3 or fewer taps/clicks from home):**
+1. Tap or click the **Add an ingredient** input box *(already focused on page load via `autofocus`)*.
+2. Type the ingredient name (e.g. `tomato`).
+3. Tap **Add** or press **Enter**.
+
+After submitting, the page stays on `/` with a confirmation message (e.g. `"Added tomato"`), the input cleared, and focus kept on `#ingredient-input` so further ingredients can be added consecutively using only typing + **Enter**.
+
+`add_ingredient` splits the input on commas, normalises each part, skips blanks, then stores a `PantryItem` per user (reporting `"<Name> is already in your list"` on duplicates). Adding a brand-new name creates the `Ingredient` even if no recipe uses it yet.
 
 The input box offers autocomplete through an HTML `<datalist>` filled with every known ingredient. This needs no JavaScript.
 
