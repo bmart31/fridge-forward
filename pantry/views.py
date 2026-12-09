@@ -2,9 +2,10 @@ from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from .models import Ingredient, PantryItem, normalise
 from .services import makeable_recipes
@@ -16,7 +17,6 @@ def page_context(user):
     return {
         "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
         "recipes": makeable_recipes(user=user),
-        "known_ingredients": Ingredient.objects.order_by("name"),
     }
 
 
@@ -73,3 +73,28 @@ def add_ingredient(request):
 def remove_ingredient(request, pk):
     get_object_or_404(PantryItem, pk=pk, user=request.user).delete()
     return after_change(request)
+
+
+@require_GET
+def search_ingredients(request):
+    q = normalise(request.GET.get("q", ""))
+    if len(q) < 2:
+        return JsonResponse({"results": []})
+
+    limit = 10
+    starts = list(
+        Ingredient.objects.filter(name__istartswith=q)
+        .order_by("name")
+        .values_list("name", flat=True)[:limit]
+    )
+    if len(starts) < limit:
+        contains = list(
+            Ingredient.objects.filter(name__icontains=q)
+            .exclude(name__istartswith=q)
+            .order_by("name")
+            .values_list("name", flat=True)[: limit - len(starts)]
+        )
+        results = starts + contains
+    else:
+        results = starts
+    return JsonResponse({"results": results})
