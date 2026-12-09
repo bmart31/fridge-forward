@@ -1,8 +1,9 @@
 from django.contrib import admin
 
-from .models import Ingredient, IngredientAlias, PantryItem, Recipe
+from .models import Ingredient, IngredientAlias, MissingStaple, PantryItem, Recipe
 
 admin.site.register(PantryItem)
+admin.site.register(MissingStaple)
 
 
 @admin.register(Ingredient)

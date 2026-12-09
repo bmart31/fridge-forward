@@ -1,6 +1,6 @@
 from django.db.models import Count, F, Q
 
-from .models import PantryItem, Recipe
+from .models import PantryItem, Recipe, available_staples
 
 
 def makeable_recipes(user=None):
@@ -17,16 +17,21 @@ def makeable_recipes(user=None):
     matches a pantry of just egg. Every other ingredient must be in the
     pantry; there are no partial matches.
 
+    SR-3.4: a staple the user has unticked in "Kitchen basics" (MissingStaple)
+    is no longer assumed, so it must be in the pantry like any other
+    ingredient. Both lookups are subqueries, so the query count is unchanged.
+
     Returns an empty list if nothing matches.
     """
     items = PantryItem.objects.filter(user=user) if user is not None else PantryItem.objects.all()
     have = items.values("ingredient_id")
+    staples = available_staples(user).values("pk")
     return list(
         Recipe.objects.annotate(
             needed=Count("ingredients", distinct=True),
             matched=Count(
                 "ingredients",
-                filter=Q(ingredients__in=have) | Q(ingredients__is_staple=True),
+                filter=Q(ingredients__in=have) | Q(ingredients__in=staples),
                 distinct=True,
             ),
         )
