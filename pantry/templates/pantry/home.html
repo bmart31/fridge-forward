@@ -9,10 +9,56 @@
     {% csrf_token %}
     <label for="ingredient-input">Add an ingredient</label>
     <input id="ingredient-input" name="names" list="known" placeholder="e.g. eggs, milk, cheese" autofocus autocomplete="off">
+    <datalist id="known"></datalist>
     <button type="submit">Add</button>
   </form>
 
   {% include "pantry/_fridge_and_suggestions.html" %}
+
+  <script>
+    (() => {
+      const input = document.getElementById("ingredient-input");
+      const datalist = document.getElementById("known");
+      const searchUrl = "{% url 'search_ingredients' %}";
+      let controller = null;
+
+      function clearOptions() {
+        datalist.replaceChildren();
+      }
+
+      input.addEventListener("input", async () => {
+        const parts = input.value.split(",");
+        const term = parts.pop().trim();
+
+        if (controller) controller.abort();
+
+        if (term.length < 2) {
+          clearOptions();
+          return;
+        }
+
+        controller = new AbortController();
+        try {
+          const resp = await fetch(`${searchUrl}?q=${encodeURIComponent(term)}`, {
+            signal: controller.signal,
+          });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          const prefix = parts.length ? `${parts.join(",").replace(/,\s*$/, "")}, ` : "";
+          const options = data.results.map((name) => {
+            const option = document.createElement("option");
+            option.value = prefix + name;
+            return option;
+          });
+          datalist.replaceChildren(...options);
+        } catch (err) {
+          if (err.name !== "AbortError") clearOptions();
+        }
+      });
+
+      input.form.addEventListener("reset", clearOptions);
+    })();
+  </script>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/htmx/2.0.3/htmx.min.js"
           integrity="sha384-0895/pl2MU10Hqc6jd4RvrthNlDiE9U1tWmX7WRESftEDRosgxNsQG/Ze9YMRzHq"
