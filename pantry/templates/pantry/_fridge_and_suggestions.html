@@ -36,6 +36,10 @@
       {% endfor %}
     </div>
   {% else %}
-    <p>No recipes match your ingredients.</p>
+    {# SR-3.2: nothing matches, so no recipes (not even partial matches) are shown. #}
+    <div class="no-recipes" role="status">
+      <p>No recipes found with your current ingredients.</p>
+      <p>Try adding more ingredients.</p>
+    </div>
   {% endif %}
 </div>
