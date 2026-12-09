@@ -9,10 +9,6 @@
     </ul>
   {% endif %}
 
-  <datalist id="known">
-    {% for i in known_ingredients %}<option value="{{ i.name }}">{% endfor %}
-  </datalist>
-
   <section aria-labelledby="my-ingredients-heading">
     <h2 id="my-ingredients-heading">My ingredients ({{ pantry|length }})</h2>
     {% if pantry %}
@@ -32,6 +28,27 @@
     {% endif %}
   </section>
 
+  {% if staples %}
+    {# SR-3.4: staples count as available only if ticked here. Saves on change with HTMX; the button is the no-JS fallback. #}
+    <section aria-labelledby="kitchen-basics-heading">
+      <h2 id="kitchen-basics-heading">Kitchen basics</h2>
+      <form method="post" action="{% url 'update_staples' %}" class="kitchen-basics"
+            hx-post="{% url 'update_staples' %}" hx-trigger="change" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+        {% csrf_token %}
+        <fieldset>
+          <legend>We assume you have these. Untick anything you've run out of.</legend>
+          {% for staple in staples %}
+            <label for="staple-{{ staple.pk }}">
+              <input type="checkbox" id="staple-{{ staple.pk }}" name="staples" value="{{ staple.pk }}"{% if staple.has_it %} checked{% endif %}>
+              {{ staple.name }}
+            </label>
+          {% endfor %}
+        </fieldset>
+        <noscript><button type="submit">Save kitchen basics</button></noscript>
+      </form>
+    </section>
+  {% endif %}
+
   <h2>You can make</h2>
   {% if recipes %}
     <div class="recipes">
@@ -40,6 +57,10 @@
       {% endfor %}
     </div>
   {% else %}
-    <p>No recipes match your ingredients.</p>
+    {# SR-3.2: nothing matches, so no recipes (not even partial matches) are shown. #}
+    <div class="no-recipes" role="status">
+      <p>No recipes found with your current ingredients.</p>
+      <p>Try adding more ingredients.</p>
+    </div>
   {% endif %}
 </div>

@@ -4,7 +4,7 @@
 
   <h4>Ingredients</h4>
   <ul>
-    {% for ingredient in recipe.ingredients.all %}<li>{{ ingredient.name }}</li>{% endfor %}
+    {% for ingredient in recipe.ingredients.all %}{% if ingredient.pk in available_staple_ids %}<li class="staple">{{ ingredient.name }} (staple)</li>{% else %}<li>{{ ingredient.name }}</li>{% endif %}{% endfor %}
   </ul>
 
   <details>
