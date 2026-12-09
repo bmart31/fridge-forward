@@ -10,6 +10,7 @@ import statistics
 import time
 
 import django
+from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import connection, transaction
 from django.test import RequestFactory
@@ -43,14 +44,16 @@ class Command(BaseCommand):
             self.stdout.write("Dummy data rolled back.")
 
     def run(self, count, runs):
-        makeable = create_dummy_recipes(count)
+        user, _ = get_user_model().objects.get_or_create(username="benchmark")
+        makeable = create_dummy_recipes(count, user=user)
         total = Recipe.objects.count()
 
         request = RequestFactory().get("/")
+        request.user = user
         match_times, page_times = [], []
         for _ in range(runs):
             start = time.perf_counter()
-            matched = makeable_recipes()
+            matched = makeable_recipes(user=user)
             match_times.append(time.perf_counter() - start)
 
             with CaptureQueriesContext(connection) as queries:
