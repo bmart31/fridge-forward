@@ -8,7 +8,18 @@
       "Bash(grep -n -A6 DATABASES fridgeforward/settings.py; ls .venv/bin/python 2>/dev/null; sed -n 55,75p README.md)",
       "Read(//Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/**)",
       "Bash(.venv/bin/python /private/tmp/claude-501/-Users-brycemartland-fridge-forward-fridge-forward/73718d23-280d-40a0-8c3a-7754d6657190/scratchpad/build_fixture.py pantry/fixtures/recipes.json)",
-      "Bash(python3 -c ' *)"
+      "Bash(python3 -c ' *)",
+      "Bash(gh pr *)",
+      "Bash(git fetch *)",
+      "Bash(curl -s \"https://api.github.com/repos/bmart31/fridge-forward/pulls?state=open\")",
+      "Bash(python3 -c \"import json,sys; d=json.load\\(sys.stdin\\); print\\(d if isinstance\\(d,dict\\) else '\\\\n'.join\\(f\\\\\"#{p['number']} {p['head']['ref']} <- {p['user']['login']}: {p['title']}\\\\\" for p in d\\)\\)\")",
+      "Bash(git merge *)",
+      "Bash(git rm *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(python3 -)",
+      "Bash(git branch *)",
+      "Bash(git push *)"
     ]
   }
 }

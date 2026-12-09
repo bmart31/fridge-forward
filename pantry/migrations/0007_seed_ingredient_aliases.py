@@ -5,7 +5,6 @@ ALIASES = {
     "eggplant": "aubergine",
     "cilantro": "coriander",
     "scallion": "spring onion",
-    "bell pepper": "pepper",
     "arugula": "rocket",
     "garbanzo bean": "chickpea",
     "cornstarch": "cornflour",
@@ -30,5 +29,5 @@ def unseed_aliases(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [("pantry", "0005_ingredientalias")]
+    dependencies = [("pantry", "0006_ingredientalias")]
     operations = [migrations.RunPython(seed_aliases, unseed_aliases)]

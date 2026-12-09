@@ -7,7 +7,7 @@ import django.db.models.deletion
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("pantry", "0004_pantryitem_user_alter_pantryitem_ingredient_and_more"),
+        ("pantry", "0005_pantryitem_user_required"),
     ]
 
     operations = [

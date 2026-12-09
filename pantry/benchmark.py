@@ -4,6 +4,8 @@ Used by `python manage.py benchmark_suggestions` and by PerformanceTests.
 """
 import random
 
+from django.contrib.auth import get_user_model
+
 from .models import Ingredient, PantryItem, Recipe
 
 METHOD = (
@@ -21,6 +23,8 @@ def create_dummy_recipes(count=1000, pool_size=60, pantry_size=30, seed=0, user=
     dummy recipes that can be made.
     """
     rng = random.Random(seed)
+    if user is None:
+        user, _ = get_user_model().objects.get_or_create(username="benchmark")
 
     Ingredient.objects.bulk_create(
         [Ingredient(name=f"dummy ingredient {i:03}") for i in range(pool_size)],
