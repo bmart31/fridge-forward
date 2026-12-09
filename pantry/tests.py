@@ -1,6 +1,7 @@
 import time
 from io import StringIO
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
@@ -9,6 +10,8 @@ from .benchmark import create_dummy_recipes
 from .models import Ingredient, PantryItem, Recipe
 from .services import makeable_recipes
 
+User = get_user_model()
+
 
 def make_recipe(name, *ingredients):
     r = Recipe.objects.create(name=name)
@@ -16,7 +19,83 @@ def make_recipe(name, *ingredients):
     return r
 
 
+class AuthTests(TestCase):
+    """SCRUM-47: user accounts, sign-up, login/logout, and per-user pantries."""
+
+    def test_logged_out_users_redirected_to_login(self):
+        resp = self.client.get(reverse("home"))
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('home')}")
+
+        post_resp = self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        self.assertRedirects(post_resp, f"{reverse('login')}?next={reverse('add_ingredient')}")
+
+    def test_header_links_reflect_auth_state(self):
+        login_page = self.client.get(reverse("login"))
+        self.assertContains(login_page, f'href="{reverse("login")}"')
+        self.assertContains(login_page, f'href="{reverse("signup")}"')
+        self.assertNotContains(login_page, "Log out")
+
+        user = User.objects.create_user(username="alice", password="strong-password-123")
+        self.client.force_login(user)
+        home_page = self.client.get(reverse("home"))
+        self.assertContains(home_page, f'action="{reverse("logout")}"')
+        self.assertContains(home_page, "Log out")
+
+    def test_signup_logout_and_login_keeps_ingredients(self):
+        signup_page = self.client.get(reverse("signup"))
+        self.assertEqual(signup_page.status_code, 200)
+
+        resp = self.client.post(
+            reverse("signup"),
+            {
+                "username": "alice",
+                "password1": "strong-password-123",
+                "password2": "strong-password-123",
+            },
+        )
+        self.assertRedirects(resp, reverse("home"))
+        self.assertTrue(User.objects.filter(username="alice").exists())
+
+        self.client.post(reverse("add_ingredient"), {"names": "tomato"})
+
+        logout_resp = self.client.post(reverse("logout"))
+        self.assertRedirects(logout_resp, reverse("login"))
+        self.assertRedirects(
+            self.client.get(reverse("home")),
+            f"{reverse('login')}?next={reverse('home')}",
+        )
+
+        login_resp = self.client.post(
+            reverse("login"),
+            {"username": "alice", "password": "strong-password-123"},
+        )
+        self.assertRedirects(login_resp, reverse("home"))
+        home_resp = self.client.get(reverse("home"))
+        self.assertContains(home_resp, "tomato")
+
+    def test_users_have_separate_pantries(self):
+        alice = User.objects.create_user(username="alice", password="strong-password-123")
+        bob = User.objects.create_user(username="bob", password="strong-password-123")
+
+        self.client.force_login(alice)
+        self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        alice_item = PantryItem.objects.get(user=alice)
+
+        self.client.force_login(bob)
+        bob_home = self.client.get(reverse("home"))
+        self.assertNotContains(bob_home, "<li>\n        egg")
+        self.assertEqual(bob_home.context["pantry"].count(), 0)
+
+        delete_resp = self.client.post(reverse("remove_ingredient", args=[alice_item.pk]))
+        self.assertEqual(delete_resp.status_code, 404)
+        self.assertTrue(PantryItem.objects.filter(pk=alice_item.pk).exists())
+
+
 class AddIngredientTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester", password="strong-password-123")
+        self.client.force_login(self.user)
+
     def test_home_has_visible_ingredient_label(self):
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, '<label for="ingredient-input">Add an ingredient</label>', html=True)
@@ -24,14 +103,14 @@ class AddIngredientTests(TestCase):
     def test_add_one_item(self):  # KUR-01, KUR-04
         self.client.post(reverse("add_ingredient"), {"names": "  Egg  "})
         self.assertEqual(
-            list(PantryItem.objects.values_list("ingredient__name", flat=True)),
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
             ["egg"],
         )
 
     def test_add_comma_separated_and_normalised(self):  # KUR-01, KUR-04
         self.client.post(reverse("add_ingredient"), {"names": " Eggs , milk,,eggs"})
         self.assertEqual(
-            sorted(PantryItem.objects.values_list("ingredient__name", flat=True)),
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
             ["eggs", "milk"],
         )
 
@@ -39,7 +118,7 @@ class AddIngredientTests(TestCase):
         for raw in ("", "   ", ", , "):
             with self.subTest(raw=raw):
                 resp = self.client.post(reverse("add_ingredient"), {"names": raw}, follow=True)
-                self.assertFalse(PantryItem.objects.exists())
+                self.assertFalse(PantryItem.objects.filter(user=self.user).exists())
                 self.assertContains(resp, "Please enter at least one ingredient.")
 
     def test_duplicate_ingredient_shows_message_and_keeps_one_entry(self):
@@ -65,11 +144,45 @@ class AddIngredientTests(TestCase):
         self.assertEqual(PantryItem.objects.filter(ingredient__name="tomato").count(), 1)
         self.assertContains(htmx_resp, "Tomato is already in your list")
 
+    def test_duplicate_check_is_per_user(self):
+        self.client.post(reverse("add_ingredient"), {"names": "tomato"})
+        other = User.objects.create_user(username="other", password="strong-password-123")
+        self.client.force_login(other)
+        resp = self.client.post(reverse("add_ingredient"), {"names": "tomato"}, follow=True)
+        self.assertNotContains(resp, "already in your list")
+        self.assertTrue(PantryItem.objects.filter(user=other, ingredient__name="tomato").exists())
+
     def test_remove(self):
         self.client.post(reverse("add_ingredient"), {"names": "eggs"})
-        item = PantryItem.objects.get()
+        item = PantryItem.objects.get(user=self.user)
         self.client.post(reverse("remove_ingredient", args=[item.pk]))
-        self.assertFalse(PantryItem.objects.exists())
+        self.assertFalse(PantryItem.objects.filter(user=self.user).exists())
+
+
+class IngredientListDisplayTests(TestCase):
+    """SCRUM-51: full ingredient list, count, alphabetical order, and empty state on home."""
+
+    def test_empty_state_shown_when_no_items(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, "My ingredients (0)")
+        self.assertContains(resp, "You haven't added any ingredients yet")
+        self.assertContains(resp, 'action="/add/"')
+        self.assertContains(resp, "You can make")
+
+    def test_list_count_alphabetical_order_and_suggestions_on_one_page(self):
+        make_recipe("Cheese toast", "bread", "cheese")
+        self.client.post(reverse("add_ingredient"), {"names": "zucchini, cheese, bread"})
+
+        resp = self.client.get(reverse("home"))
+        html = resp.content.decode()
+        self.assertContains(resp, "My ingredients (3)")
+        self.assertNotContains(resp, "You haven't added any ingredients yet")
+        pantry_ul = html.split("<ul>", 1)[1].split("</ul>", 1)[0]
+        self.assertLess(pantry_ul.index("bread"), pantry_ul.index("cheese"))
+        self.assertLess(pantry_ul.index("cheese"), pantry_ul.index("zucchini"))
+        self.assertContains(resp, 'action="/add/"')
+        self.assertContains(resp, "You can make")
+        self.assertContains(resp, "Cheese toast")
 
 
 class MatchingTests(TestCase):
@@ -115,7 +228,9 @@ class MatchingTests(TestCase):
         self.assertEqual(self.names(), ["Buttered toast", "Omelette"])
 
     def test_sr_3_1_no_match_shows_message_on_home(self):
-        self.have("egg")
+        user = User.objects.create_user(username="matcher", password="strong-password-123")
+        self.client.force_login(user)
+        PantryItem.objects.create(user=user, ingredient=Ingredient.objects.get_or_create(name="egg")[0])
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, "No recipes match")
 
@@ -126,9 +241,11 @@ class SuggestionsUpdateTests(TestCase):
     CARD = "<h3>Cheese toast</h3>"
 
     def setUp(self):
+        self.user = User.objects.create_user(username="suggestions", password="strong-password-123")
+        self.client.force_login(self.user)
         Recipe.objects.all().delete()
         make_recipe("Cheese toast", "bread", "cheese")
-        PantryItem.objects.create(ingredient=Ingredient.objects.get(name="bread"))
+        PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get(name="bread"))
 
     def add(self, names, **headers):
         return self.client.post(reverse("add_ingredient"), {"names": names}, **headers)
@@ -182,26 +299,30 @@ class SuggestionsUpdateTests(TestCase):
 class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
-    # pantry list + matching recipes + their ingredients + autocomplete list
-    HOME_QUERIES = 4
+    # session + user + pantry list + matching recipes + their ingredients + autocomplete list
+    HOME_QUERIES = 6
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="perf", password="strong-password-123")
+        self.client.force_login(self.user)
 
     def test_sr_2_3_query_count_does_not_grow_with_recipes(self):
-        PantryItem.objects.create(ingredient=Ingredient.objects.get(name="bread"))
-        PantryItem.objects.create(ingredient=Ingredient.objects.get(name="cheese"))
+        PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get(name="bread"))
+        PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get(name="cheese"))
         make_recipe("Cheese toast", "bread", "cheese")
         with self.assertNumQueries(2):
-            makeable_recipes()
+            makeable_recipes(user=self.user)
         with self.assertNumQueries(self.HOME_QUERIES):
             self.client.get(reverse("home"))
 
-        create_dummy_recipes(1000)
+        create_dummy_recipes(1000, user=self.user)
         with self.assertNumQueries(2):
-            makeable_recipes()
+            makeable_recipes(user=self.user)
         with self.assertNumQueries(self.HOME_QUERIES):
             self.client.get(reverse("home"))
 
     def test_sr_2_3_home_page_with_1000_recipes_under_2_seconds(self):
-        expected = create_dummy_recipes(1000)
+        expected = create_dummy_recipes(1000, user=self.user)
         start = time.perf_counter()
         resp = self.client.get(reverse("home"))
         elapsed = time.perf_counter() - start
@@ -223,13 +344,15 @@ class RecipeCardTests(TestCase):
     """SCRUM-55 / SR-2.4: each suggestion shows its name, ingredients and method."""
 
     def setUp(self):
+        self.user = User.objects.create_user(username="cards", password="strong-password-123")
+        self.client.force_login(self.user)
         Recipe.objects.all().delete()
         self.toast = make_recipe("Cheese toast", "bread", "cheese")
         self.toast.instructions = "Toast the bread. Add the cheese! Grill until bubbling."
         self.toast.save()
         make_recipe("Jam toast", "bread", "jam")  # makeable, no method
         for n in ["bread", "cheese", "jam"]:
-            PantryItem.objects.create(ingredient=Ingredient.objects.get(name=n))
+            PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get(name=n))
 
     def test_sr_2_4_steps_split_on_sentences_and_lines(self):
         self.assertEqual(

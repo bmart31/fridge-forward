@@ -13,19 +13,24 @@
     {% for i in known_ingredients %}<option value="{{ i.name }}">{% endfor %}
   </datalist>
 
-  <ul>
-    {% for item in pantry %}
-      <li>
-        {{ item.ingredient.name }}
-        <form method="post" action="{% url 'remove_ingredient' item.pk %}" style="display:inline"
-              hx-post="{% url 'remove_ingredient' item.pk %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
-          {% csrf_token %}<button type="submit" aria-label="Remove {{ item.ingredient.name }}">x</button>
-        </form>
-      </li>
-    {% empty %}
-      <li>Nothing yet.</li>
-    {% endfor %}
-  </ul>
+  <section aria-labelledby="my-ingredients-heading">
+    <h2 id="my-ingredients-heading">My ingredients ({{ pantry|length }})</h2>
+    {% if pantry %}
+      <ul>
+        {% for item in pantry %}
+          <li>
+            {{ item.ingredient.name }}
+            <form method="post" action="{% url 'remove_ingredient' item.pk %}" style="display:inline"
+                  hx-post="{% url 'remove_ingredient' item.pk %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+              {% csrf_token %}<button type="submit" aria-label="Remove {{ item.ingredient.name }}">x</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>You haven't added any ingredients yet</p>
+    {% endif %}
+  </section>
 
   <h2>You can make</h2>
   {% if recipes %}

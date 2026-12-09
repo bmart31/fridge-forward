@@ -1,4 +1,7 @@
 from django.contrib import messages
+from django.contrib.auth import login
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
@@ -8,12 +11,12 @@ from .models import Ingredient, PantryItem, normalise
 from .services import makeable_recipes
 
 
-def page_context():
+def page_context(user):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
     return {
-        "pantry": PantryItem.objects.select_related("ingredient").order_by("ingredient__name"),
-        "recipes": makeable_recipes(),
+        "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
+        "recipes": makeable_recipes(user=user),
         "known_ingredients": Ingredient.objects.order_by("name"),
     }
 
@@ -26,15 +29,29 @@ def after_change(request):
     (Post/Redirect/Get), which recalculates everything.
     """
     if request.headers.get("HX-Request"):
-        return render(request, "pantry/_fridge_and_suggestions.html", page_context())
+        return render(request, "pantry/_fridge_and_suggestions.html", page_context(request.user))
     return redirect("home")
 
 
+def signup(request):
+    if request.method == "POST":
+        form = UserCreationForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            login(request, user)
+            return redirect("home")
+    else:
+        form = UserCreationForm()
+    return render(request, "registration/signup.html", {"form": form})
+
+
+@login_required
 @never_cache  # SR-2.5: the back button must not show out-of-date suggestions
 def home(request):
-    return render(request, "pantry/home.html", page_context())
+    return render(request, "pantry/home.html", page_context(request.user))
 
 
+@login_required
 @require_POST
 def add_ingredient(request):
     # KUR-04: one text box; comma-separated lets you add several at once.
@@ -50,13 +67,14 @@ def add_ingredient(request):
         ingredient, _ = Ingredient.objects.get_or_create(name=name)
         try:
             with transaction.atomic():
-                PantryItem.objects.create(ingredient=ingredient)
-        except IntegrityError:
+                PantryItem.objects.create(user=request.user, ingredient=ingredient)
+        except IntegrityError:  # SCRUM-50: unique_user_ingredient
             messages.info(request, f"{name.capitalize()} is already in your list")
     return after_change(request)
 
 
+@login_required
 @require_POST
 def remove_ingredient(request, pk):
-    get_object_or_404(PantryItem, pk=pk).delete()
+    get_object_or_404(PantryItem, pk=pk, user=request.user).delete()
     return after_change(request)

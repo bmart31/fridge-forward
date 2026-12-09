@@ -1,5 +1,6 @@
 import re
 
+from django.conf import settings
 from django.db import models
 
 
@@ -31,13 +32,20 @@ class Ingredient(models.Model):
 
 
 class PantryItem(models.Model):
-    """KUR-01: an ingredient the user currently has. (Single user for now.)"""
+    """KUR-01: an ingredient the user currently has."""
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="pantry_items",
+    )
     ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE)
     added_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["ingredient"], name="unique_pantry_ingredient"),
+            models.UniqueConstraint(fields=["user", "ingredient"], name="unique_user_ingredient"),
         ]
 
     def __str__(self):
