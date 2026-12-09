@@ -29,6 +29,10 @@ class IngredientManager(models.Manager):
 class Ingredient(models.Model):
     """An ingredient name. Shared by the pantry and recipes."""
     name = models.CharField(max_length=100, unique=True)
+    # SR-3.3: staples (salt, pepper, oil, water...) are assumed to be in every
+    # kitchen, so recipe matching treats them as always available (SR-3.1).
+    # Editable in the Django admin.
+    is_staple = models.BooleanField(default=False)
 
     objects = IngredientManager()
 
