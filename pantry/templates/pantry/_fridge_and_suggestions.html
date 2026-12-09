@@ -1,66 +1,71 @@
 {# SR-2.5: the part of the home page that changes when the pantry changes. #}
 {# Rendered inside home.html, and returned on its own to HTMX requests from add/remove. #}
-<div id="fridge-and-suggestions">
+<div id="fridge-and-suggestions" class="pantry-layout">
   {% if messages %}
-    <ul role="alert">
+    <ul class="messages" role="alert">
       {% for message in messages %}
-        <li>{{ message }}</li>
+        <li class="message{% if message.tags %} message-{{ message.tags }}{% endif %}">{{ message }}</li>
       {% endfor %}
     </ul>
   {% endif %}
 
-  <section aria-labelledby="my-ingredients-heading">
-    <h2 id="my-ingredients-heading">My ingredients ({{ pantry|length }})</h2>
-    {% if pantry %}
-      <ul>
-        {% for item in pantry %}
-          <li>
-            {{ item.ingredient.name }}
-            <form method="post" action="{% url 'remove_ingredient' item.pk %}" style="display:inline"
-                  hx-post="{% url 'remove_ingredient' item.pk %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
-              {% csrf_token %}<button type="submit" aria-label="Remove {{ item.ingredient.name }}">x</button>
-            </form>
-          </li>
+  {# SR-3.4: "My ingredients" and "Kitchen basics" share the left column on wide screens. #}
+  <div class="pantry-sidebar">
+    <section class="pantry-section" aria-labelledby="my-ingredients-heading">
+      <h2 id="my-ingredients-heading">My ingredients ({{ pantry|length }})</h2>
+      {% if pantry %}
+        <ul>
+          {% for item in pantry %}
+            <li class="pantry-item">
+              <span class="pantry-item-name">{{ item.ingredient.name }}</span>
+              <form method="post" action="{% url 'remove_ingredient' item.pk %}" class="inline-form"
+                    hx-post="{% url 'remove_ingredient' item.pk %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+                {% csrf_token %}<button type="submit" class="btn-remove" aria-label="Remove {{ item.ingredient.name }}">&times;</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">You haven't added any ingredients yet</p>
+      {% endif %}
+    </section>
+
+    {% if staples %}
+      {# SR-3.4: staples count as available only if ticked here. Saves on change with HTMX; the button is the no-JS fallback. #}
+      <section class="pantry-section" aria-labelledby="kitchen-basics-heading">
+        <h2 id="kitchen-basics-heading">Kitchen basics</h2>
+        <form method="post" action="{% url 'update_staples' %}" class="kitchen-basics"
+              hx-post="{% url 'update_staples' %}" hx-trigger="change" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+          {% csrf_token %}
+          <fieldset>
+            <legend>We assume you have these. Untick anything you've run out of.</legend>
+            {% for staple in staples %}
+              <label for="staple-{{ staple.pk }}">
+                <input type="checkbox" id="staple-{{ staple.pk }}" name="staples" value="{{ staple.pk }}"{% if staple.has_it %} checked{% endif %}>
+                {{ staple.name }}
+              </label>
+            {% endfor %}
+          </fieldset>
+          <noscript><button type="submit" class="btn btn-secondary">Save kitchen basics</button></noscript>
+        </form>
+      </section>
+    {% endif %}
+  </div>
+
+  <section class="recipes-section" aria-labelledby="recipes-heading">
+    <h2 id="recipes-heading">You can make</h2>
+    {% if recipes %}
+      <div class="recipes">
+        {% for r in recipes %}
+          {% include "pantry/_recipe_card.html" with recipe=r %}
         {% endfor %}
-      </ul>
+      </div>
     {% else %}
-      <p>You haven't added any ingredients yet</p>
+      {# SR-3.2: nothing matches, so no recipes (not even partial matches) are shown. #}
+      <div class="no-recipes" role="status">
+        <p>No recipes found with your current ingredients.</p>
+        <p>Try adding more ingredients.</p>
+      </div>
     {% endif %}
   </section>
-
-  {% if staples %}
-    {# SR-3.4: staples count as available only if ticked here. Saves on change with HTMX; the button is the no-JS fallback. #}
-    <section aria-labelledby="kitchen-basics-heading">
-      <h2 id="kitchen-basics-heading">Kitchen basics</h2>
-      <form method="post" action="{% url 'update_staples' %}" class="kitchen-basics"
-            hx-post="{% url 'update_staples' %}" hx-trigger="change" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
-        {% csrf_token %}
-        <fieldset>
-          <legend>We assume you have these. Untick anything you've run out of.</legend>
-          {% for staple in staples %}
-            <label for="staple-{{ staple.pk }}">
-              <input type="checkbox" id="staple-{{ staple.pk }}" name="staples" value="{{ staple.pk }}"{% if staple.has_it %} checked{% endif %}>
-              {{ staple.name }}
-            </label>
-          {% endfor %}
-        </fieldset>
-        <noscript><button type="submit">Save kitchen basics</button></noscript>
-      </form>
-    </section>
-  {% endif %}
-
-  <h2>You can make</h2>
-  {% if recipes %}
-    <div class="recipes">
-      {% for r in recipes %}
-        {% include "pantry/_recipe_card.html" with recipe=r %}
-      {% endfor %}
-    </div>
-  {% else %}
-    {# SR-3.2: nothing matches, so no recipes (not even partial matches) are shown. #}
-    <div class="no-recipes" role="status">
-      <p>No recipes found with your current ingredients.</p>
-      <p>Try adding more ingredients.</p>
-    </div>
-  {% endif %}
 </div>
