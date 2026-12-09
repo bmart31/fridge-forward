@@ -36,8 +36,6 @@ class PantryItem(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        null=True,
-        blank=True,
         related_name="pantry_items",
     )
     ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE)
