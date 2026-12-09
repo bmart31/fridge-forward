@@ -2,9 +2,29 @@
 {# Rendered inside home.html, and returned on its own to HTMX requests from add/remove. #}
 <div id="fridge-and-suggestions" class="pantry-layout">
   {% if messages %}
-    <ul class="messages" role="alert">
+    <ul class="messages">
       {% for message in messages %}
-        <li class="message{% if message.tags %} message-{{ message.tags }}{% endif %}">{{ message }}</li>
+        <li class="message{% if message.tags %} message-{{ message.tags }}{% endif %}"
+            role="{% if 'error' in message.tags %}alert{% else %}status{% endif %}">
+          {{ message }}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% if ingredient_suggestions %}
+    {# SR-4.7: one-click fix for ingredients we don't recognise. #}
+    <ul class="ingredient-suggestions" role="status">
+      {% for s in ingredient_suggestions %}
+        <li>
+          We don't know '{{ s.typed }}'. Did you mean {{ s.suggestion }}?
+          <form method="post" action="{% url 'swap_ingredient' s.item_id %}" class="inline-form"
+                hx-post="{% url 'swap_ingredient' s.item_id %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+            {% csrf_token %}
+            <input type="hidden" name="replacement" value="{{ s.suggestion }}">
+            <button type="submit" class="btn btn-secondary">Use {{ s.suggestion }}</button>
+          </form>
+        </li>
       {% endfor %}
     </ul>
   {% endif %}
@@ -16,8 +36,13 @@
       {% if pantry %}
         <ul>
           {% for item in pantry %}
-            <li class="pantry-item">
-              <span class="pantry-item-name">{{ item.ingredient.name }}</span>
+            <li class="pantry-item{% if not item.used_in_recipes %} unused-ingredient{% endif %}">
+              <span class="pantry-item-name">
+                {{ item.ingredient.name }}
+                {% if not item.used_in_recipes %}
+                  <span class="unused-note">(not used in any recipe yet)</span>
+                {% endif %}
+              </span>
               <form method="post" action="{% url 'remove_ingredient' item.pk %}" class="inline-form"
                     hx-post="{% url 'remove_ingredient' item.pk %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
                 {% csrf_token %}<button type="submit" class="btn-remove" aria-label="Remove {{ item.ingredient.name }}">&times;</button>

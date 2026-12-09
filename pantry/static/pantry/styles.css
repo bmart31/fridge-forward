@@ -356,6 +356,40 @@ input:not([type]) {
   color: var(--color-success-text);
 }
 
+/* "Did you mean ...?" prompts (SR-4.7) */
+.ingredient-suggestions {
+  grid-column: 1 / -1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.ingredient-suggestions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-info-border);
+  border-left-width: 4px;
+  background-color: var(--color-info-bg);
+  color: var(--color-info-text);
+}
+
+/* Pantry items no recipe uses yet (SR-4.7). The note text means it doesn't rely on colour. */
+.unused-ingredient .pantry-item-name {
+  color: var(--color-text-muted);
+}
+
+.unused-note {
+  font-size: 0.875rem;
+  font-style: italic;
+  font-weight: 400;
+}
+
 /* Left column: "My ingredients" + "Kitchen basics" (SR-3.4) */
 .pantry-sidebar {
   display: grid;

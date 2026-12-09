@@ -1,6 +1,7 @@
 import time
 from io import StringIO
 
+from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
 from django.core.management import call_command
@@ -399,7 +400,8 @@ class IngredientAliasTests(TestCase):
         self.assertContains(resp, "Roasted courgette")
 
     def test_confirmation_uses_canonical_name(self):  # with SCRUM-63's "Added ..." message
-        resp = self.client.post(reverse("add_ingredient"), {"names": "Zucchini, eggs"}, follow=True)
+        make_recipe("Courgette frittata", "courgette", "egg")  # so neither gets SR-4.7's "unused" note
+        resp =self.client.post(reverse("add_ingredient"), {"names": "Zucchini, eggs"}, follow=True)
         self.assertContains(resp, "Added courgette, egg")
 
     def test_alias_lookup_is_case_and_whitespace_insensitive(self):
@@ -984,6 +986,149 @@ class SingularSeedTests(TestCase):
         names = set(Ingredient.objects.values_list("name", flat=True))
         self.assertTrue({"egg", "tomato"} <= names)
         self.assertFalse({"eggs", "tomatoes"} & names)
+
+
+class UnknownIngredientFeedbackTests(TestCase):
+    """SCRUM-76 / SR-4.7: close-match suggestions, one-click swap, and unused markers."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="typos", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        make_recipe("Grilled chicken", "chicken")
+
+    def test_sr_4_7_typo_adds_item_and_shows_did_you_mean_prompt(self):
+        resp = self.client.post(reverse("add_ingredient"), {"names": "chiken"}, follow=True)
+        self.assertEqual(resp.status_code, 200)
+        item = PantryItem.objects.get(user=self.user)
+        self.assertEqual(item.ingredient.name, "chiken")
+        self.assertContains(resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(resp, f'action="{reverse("swap_ingredient", args=[item.pk])}"')
+        self.assertContains(resp, 'name="replacement" value="chicken"')
+        self.assertContains(resp, "Use chicken")
+        self.assertContains(resp, 'class="pantry-item unused-ingredient"')
+        self.assertContains(resp, "not used in any recipe yet")
+
+    def test_sr_4_7_one_click_swap_replaces_typo_with_suggested_ingredient(self):
+        self.client.post(reverse("add_ingredient"), {"names": "chiken"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+
+        resp = self.client.post(
+            reverse("swap_ingredient", args=[item.pk]),
+            {"replacement": "chicken"},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["chicken"],
+        )
+        self.assertFalse(Ingredient.objects.filter(name="chiken").exists())
+        self.assertContains(resp, "Grilled chicken")
+        self.assertNotContains(resp, "not used in any recipe yet")
+
+    def test_sr_4_7_typo_matches_aliases_and_swaps_to_canonical(self):
+        make_recipe("Roasted courgette", "courgette")
+        resp = self.client.post(reverse("add_ingredient"), {"names": "zuchini"}, follow=True)
+        item = PantryItem.objects.get(user=self.user, ingredient__name="zuchini")
+        self.assertContains(resp, "We don't know 'zuchini'. Did you mean zucchini?")
+
+        swap_resp = self.client.post(
+            reverse("swap_ingredient", args=[item.pk]),
+            {"replacement": "zucchini"},
+            follow=True,
+        )
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["courgette"],
+        )
+        self.assertContains(swap_resp, "Roasted courgette")
+
+    def test_sr_4_7_htmx_typo_prompt_and_one_click_swap(self):
+        add_resp = self.client.post(
+            reverse("add_ingredient"),
+            {"names": "chiken"},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(add_resp.status_code, 200)
+        self.assertTemplateUsed(add_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(add_resp, "pantry/home.html")
+        item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+        self.assertContains(add_resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(add_resp, f'hx-post="{reverse("swap_ingredient", args=[item.pk])}"')
+
+        swap_resp = self.client.post(
+            reverse("swap_ingredient", args=[item.pk]),
+            {"replacement": "chicken"},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(swap_resp.status_code, 200)
+        self.assertTemplateUsed(swap_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(swap_resp, "pantry/home.html")
+        self.assertContains(swap_resp, "Grilled chicken")
+        self.assertNotContains(swap_resp, "not used in any recipe yet")
+
+    def test_sr_4_7_real_unused_ingredient_shows_informative_note_not_error(self):
+        for headers in ({}, {"HTTP_HX_REQUEST": "true"}):
+            PantryItem.objects.filter(user=self.user).delete()
+            Ingredient.objects.filter(name="saffron").delete()
+            with self.subTest(htmx=bool(headers)):
+                resp = self.client.post(
+                    reverse("add_ingredient"),
+                    {"names": "saffron"},
+                    follow=not headers,
+                    **headers,
+                )
+                self.assertEqual(resp.status_code, 200)
+                self.assertTrue(PantryItem.objects.filter(user=self.user, ingredient__name="saffron").exists())
+                self.assertNotContains(resp, "Did you mean")
+                self.assertNotContains(resp, 'class="message message-error"')
+                self.assertNotContains(resp, 'role="alert"')
+                self.assertContains(resp, 'class="message message-info"')
+                self.assertContains(resp, "No recipes use it yet")
+                self.assertContains(resp, 'class="pantry-item unused-ingredient"')
+                self.assertContains(resp, "not used in any recipe yet")
+                msgs = list(resp.context["messages"])
+                self.assertTrue(msgs)
+                self.assertTrue(all(m.level == messages.INFO for m in msgs))
+
+    def test_sr_4_7_swap_when_target_already_in_pantry_deduplicates(self):
+        self.client.post(reverse("add_ingredient"), {"names": "chicken"})
+        self.client.post(reverse("add_ingredient"), {"names": "chiken"})
+        chiken_item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+
+        resp = self.client.post(
+            reverse("swap_ingredient", args=[chiken_item.pk]),
+            {"replacement": "chicken"},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["chicken"],
+        )
+        self.assertFalse(Ingredient.objects.filter(name="chiken").exists())
+
+    def test_sr_4_7_mixed_add_gives_one_feedback_line_per_item(self):  # with SCRUM-63 and SCRUM-75
+        make_recipe("Fried egg", "egg", "oil")
+        resp = self.client.post(reverse("add_ingredient"), {"names": "egg, chiken, saffron, salt"}, follow=True)
+        self.assertContains(resp, "Added egg, salt")  # known ingredients (staples included)
+        self.assertContains(resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(resp, "Added &#x27;saffron&#x27;. No recipes use it yet")  # quotes are HTML-escaped
+        self.assertNotContains(resp, "Added egg, chiken")
+        self.assertContains(resp, "Kitchen basics")  # SR-3.4 section still rendered alongside
+        self.assertContains(resp, "<h3>Fried egg</h3>", html=True)
+
+    def test_sr_4_7_swap_requires_post_and_ignores_other_users_items(self):
+        self.client.post(reverse("add_ingredient"), {"names": "chiken"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+
+        self.assertEqual(self.client.get(reverse("swap_ingredient", args=[item.pk])).status_code, 405)
+
+        bob = User.objects.create_user(username="bob", password="strong-password-123")
+        self.client.force_login(bob)
+        self.client.post(reverse("swap_ingredient", args=[item.pk]), {"replacement": "chicken"})
+        self.assertTrue(PantryItem.objects.filter(pk=item.pk, user=self.user, ingredient__name="chiken").exists())
 
 
 class AccessibilityAndStylingTests(TestCase):

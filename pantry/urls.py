@@ -7,6 +7,7 @@ urlpatterns = [
     path("signup/", views.signup, name="signup"),
     path("add/", views.add_ingredient, name="add_ingredient"),
     path("remove/<int:pk>/", views.remove_ingredient, name="remove_ingredient"),
+    path("swap/<int:pk>/", views.swap_ingredient, name="swap_ingredient"),
     path("staples/", views.update_staples, name="update_staples"),
     path("ingredients/search", views.search_ingredients, name="search_ingredients"),
 ]
