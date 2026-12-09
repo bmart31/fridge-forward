@@ -331,11 +331,55 @@ class IngredientAliasTests(TestCase):
             ["courgette"],
         )
 
-    def test_autocomplete_includes_aliases(self):
+    def test_autocomplete_includes_aliases(self):  # with SCRUM-60's search endpoint
+        def search(q):
+            return self.client.get(reverse("search_ingredients"), {"q": q}).json()["results"]
+
+        self.assertIn("zucchini", search("zuc"))
+        self.assertIn("courgette", search("cour"))
+        self.assertIn("cilantro", search("CIL"))
+        self.assertEqual(search("ilan"), ["cilantro"])  # contains-match on aliases too
+
+
+class IngredientSearchTests(TestCase):
+    """SCRUM-60: ingredient search endpoint and 2-character autocomplete."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="searcher", password="strong-password-123")
+        self.client.force_login(self.user)
+        Ingredient.objects.all().delete()
+        for name in ("tomato", "tofu", "potato", "butter", "avocado"):
+            Ingredient.objects.create(name=name)
+
+    def test_search_requires_login(self):
+        self.client.logout()
+        resp = self.client.get(reverse("search_ingredients"), {"q": "to"})
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('search_ingredients')}%3Fq%3Dto")
+
+    def test_fewer_than_two_characters_returns_nothing(self):
+        for q in ("", "t", " t "):
+            with self.subTest(q=q):
+                resp = self.client.get(reverse("search_ingredients"), {"q": q})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json(), {"results": []})
+
+    def test_matches_istartswith_then_icontains_case_insensitively(self):
+        resp = self.client.get(reverse("search_ingredients"), {"q": "  TO "})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"results": ["tofu", "tomato", "potato"]})
+
+    def test_results_limited_to_ten(self):
+        for i in range(15):
+            Ingredient.objects.create(name=f"chili {i:02}")
+        resp = self.client.get(reverse("search_ingredients"), {"q": "ch"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.json()["results"]), 10)
+
+    def test_home_datalist_starts_empty_and_loads_search_script(self):
         resp = self.client.get(reverse("home"))
-        self.assertContains(resp, '<option value="zucchini">', html=False)
-        self.assertContains(resp, '<option value="courgette">', html=False)
-        self.assertContains(resp, '<option value="cilantro">', html=False)
+        self.assertContains(resp, '<datalist id="known"></datalist>', html=True)
+        self.assertNotContains(resp, '<option value="tomato">')
+        self.assertContains(resp, reverse("search_ingredients"))
 
 
 class MatchingTests(TestCase):
@@ -452,8 +496,8 @@ class SuggestionsUpdateTests(TestCase):
 class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
-    # session + user + pantry list + matching recipes + their ingredients + autocomplete list
-    HOME_QUERIES = 6
+    # session + user + pantry list + matching recipes + their ingredients
+    HOME_QUERIES = 5
 
     def setUp(self):
         self.user = User.objects.create_user(username="perf", password="strong-password-123")

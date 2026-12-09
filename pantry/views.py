@@ -3,9 +3,10 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from .models import Ingredient, IngredientAlias, PantryItem, normalise, resolve_ingredient
 from .services import makeable_recipes
@@ -14,15 +15,9 @@ from .services import makeable_recipes
 def page_context(user):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
-    known_ingredients = sorted(
-        Ingredient.objects.values_list("name", flat=True).union(
-            IngredientAlias.objects.values_list("alias", flat=True)
-        )
-    )
     return {
         "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
         "recipes": makeable_recipes(user=user),
-        "known_ingredients": known_ingredients,
     }
 
 
@@ -89,3 +84,30 @@ def remove_ingredient(request, pk):
         item.delete()
         messages.success(request, f"Removed {name}")
     return after_change(request)
+
+
+@login_required
+@require_GET
+def search_ingredients(request):
+    # SCRUM-60: autocomplete for the add box, once 2+ characters are typed.
+    q = normalise(request.GET.get("q", ""))
+    if len(q) < 2:
+        return JsonResponse({"results": []})
+
+    # SCRUM-61: aliases are suggested too, so "zuc" offers "zucchini".
+    # Names starting with the text come first, then names containing it.
+    limit = 10
+    names = Ingredient.objects.values_list("name", flat=True)
+    aliases = IngredientAlias.objects.values_list("alias", flat=True)
+    starts = sorted(
+        set(names.filter(name__istartswith=q).order_by("name")[:limit])
+        | set(aliases.filter(alias__istartswith=q).order_by("alias")[:limit])
+    )
+    results = starts[:limit]
+    if len(results) < limit:
+        contains = sorted(
+            set(names.filter(name__icontains=q).exclude(name__istartswith=q).order_by("name")[:limit])
+            | set(aliases.filter(alias__icontains=q).exclude(alias__istartswith=q).order_by("alias")[:limit])
+        )
+        results += contains[: limit - len(results)]
+    return JsonResponse({"results": results})

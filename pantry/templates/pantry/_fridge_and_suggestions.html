@@ -9,10 +9,6 @@
     </ul>
   {% endif %}
 
-  <datalist id="known">
-    {% for name in known_ingredients %}<option value="{{ name }}">{% endfor %}
-  </datalist>
-
   <section aria-labelledby="my-ingredients-heading">
     <h2 id="my-ingredients-heading">My ingredients ({{ pantry|length }})</h2>
     {% if pantry %}
