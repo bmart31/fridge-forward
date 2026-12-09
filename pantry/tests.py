@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, IngredientAlias, PantryItem, Recipe, resolve_ingredient
+from .models import Ingredient, IngredientAlias, MissingStaple, PantryItem, Recipe, resolve_ingredient
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -601,6 +601,105 @@ class StapleMatchingTests(TestCase):
             makeable_recipes(self.user)
 
 
+class PerUserStapleTests(TestCase):
+    """SCRUM-75 / SR-3.4: each user can untick staples they have run out of."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="cook", password="strong-password-123")
+        self.other = User.objects.create_user(username="other", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.fried_egg = make_recipe("Fried egg", "egg", "salt", "oil")
+        self.boiled_egg = make_recipe("Boiled egg", "egg", "water")
+        self.oil = Ingredient.objects.get(name="oil")
+        for u in (self.user, self.other):
+            PantryItem.objects.create(user=u, ingredient=Ingredient.objects.get(name="egg"))
+
+    def staple_ids(self, *names):
+        return [str(Ingredient.objects.get(name=n).pk) for n in names]
+
+    def save_staples(self, *ticked, **extra):
+        return self.client.post(reverse("update_staples"), {"staples": self.staple_ids(*ticked)}, **extra)
+
+    def test_sr_3_4_new_users_have_every_staple_ticked(self):
+        resp = self.client.get(reverse("home"))
+        self.assertEqual([s.name for s in resp.context["staples"]], ["oil", "pepper", "salt", "water"])
+        self.assertTrue(all(s.has_it for s in resp.context["staples"]))
+        self.assertContains(
+            resp,
+            f'<input type="checkbox" id="staple-{self.oil.pk}" name="staples" value="{self.oil.pk}" checked>',
+            html=True,
+        )
+        self.assertEqual(makeable_recipes(self.user), [self.boiled_egg, self.fried_egg])
+
+    def test_sr_3_4_unticking_oil_hides_recipes_that_need_oil(self):
+        resp = self.save_staples("pepper", "salt", "water")
+        self.assertRedirects(resp, reverse("home"))
+        self.assertEqual(list(MissingStaple.objects.filter(user=self.user).values_list("ingredient__name", flat=True)), ["oil"])
+        self.assertEqual(makeable_recipes(self.user), [self.boiled_egg])
+
+    def test_sr_3_4_other_users_are_unaffected(self):
+        self.save_staples("pepper", "salt", "water")
+        self.assertEqual(makeable_recipes(self.other), [self.boiled_egg, self.fried_egg])
+
+    def test_sr_3_4_unticked_staple_counts_again_if_added_to_pantry(self):
+        self.save_staples("pepper", "salt", "water")
+        PantryItem.objects.create(user=self.user, ingredient=self.oil)
+        self.assertIn(self.fried_egg, makeable_recipes(self.user))
+
+    def test_sr_3_4_reticking_restores_the_staple(self):
+        self.save_staples("pepper", "salt", "water")
+        self.save_staples("oil", "pepper", "salt", "water")
+        self.assertFalse(MissingStaple.objects.filter(user=self.user).exists())
+        self.assertIn(self.fried_egg, makeable_recipes(self.user))
+
+    def test_sr_3_4_unticking_everything_then_saving_again_is_idempotent(self):
+        self.save_staples()
+        self.save_staples()
+        self.assertEqual(MissingStaple.objects.filter(user=self.user).count(), 4)
+        self.assertEqual(makeable_recipes(self.user), [])
+
+    def test_sr_3_4_non_staple_and_junk_ids_are_ignored(self):
+        egg = Ingredient.objects.get(name="egg")
+        self.client.post(reverse("update_staples"), {"staples": self.staple_ids("oil", "pepper", "salt", "water") + [str(egg.pk), "abc"]})
+        self.assertFalse(MissingStaple.objects.filter(user=self.user).exists())
+
+    def test_sr_3_4_htmx_save_returns_updated_suggestions_and_unticked_box(self):
+        resp = self.save_staples("pepper", "salt", "water", HTTP_HX_REQUEST="true")
+        self.assertTemplateUsed(resp, "pantry/_fridge_and_suggestions.html")
+        self.assertNotContains(resp, "<h3>Fried egg</h3>", html=True)
+        self.assertContains(
+            resp,
+            f'<input type="checkbox" id="staple-{self.oil.pk}" name="staples" value="{self.oil.pk}">',
+            html=True,
+        )
+
+    def test_sr_3_4_form_works_without_javascript(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, f'action="{reverse("update_staples")}"')
+        self.assertContains(resp, '<noscript><button type="submit" class="btn btn-secondary">Save kitchen basics</button></noscript>', html=True)
+
+    def test_sr_3_4_card_only_greys_staples_the_user_has(self):
+        self.save_staples("pepper", "salt", "water")
+        PantryItem.objects.create(user=self.user, ingredient=self.oil)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<li class="staple">salt (staple)</li>', html=True)
+        self.assertContains(resp, "<li>oil</li>", html=True)
+
+    def test_sr_3_4_requires_login_and_post(self):
+        self.assertEqual(self.client.get(reverse("update_staples")).status_code, 405)
+        self.client.logout()
+        resp = self.save_staples()
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn(reverse("login"), resp.url)
+        self.assertFalse(MissingStaple.objects.exists())
+
+    def test_sr_3_4_query_count_unchanged(self):
+        self.save_staples("pepper", "salt", "water")
+        with self.assertNumQueries(2):
+            makeable_recipes(self.user)
+
+
 class NoRecipesMessageTests(TestCase):
     """SCRUM-57 / SR-3.2: a clear message, and no recipes, when nothing matches."""
 
@@ -715,8 +814,8 @@ class SuggestionsUpdateTests(TestCase):
 class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
-    # session + user + pantry list + matching recipes + their ingredients
-    HOME_QUERIES = 5
+    # session + user + kitchen basics (SR-3.4) + pantry list + matching recipes + their ingredients
+    HOME_QUERIES = 6
 
     def setUp(self):
         self.user = User.objects.create_user(username="perf", password="strong-password-123")
