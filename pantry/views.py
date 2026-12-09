@@ -3,21 +3,36 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, OuterRef
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Ingredient, IngredientAlias, PantryItem, normalise, resolve_ingredient
+from .models import Ingredient, IngredientAlias, MissingStaple, PantryItem, normalise, resolve_ingredient
 from .services import makeable_recipes
+
+
+def staples_for(user):
+    """SR-3.4: every staple, each annotated with whether this user has it."""
+    missing = MissingStaple.objects.filter(user=user, ingredient=OuterRef("pk"))
+    return list(
+        Ingredient.objects.filter(is_staple=True)
+        .annotate(has_it=~Exists(missing))
+        .order_by("name")
+    )
 
 
 def page_context(user):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
+    staples = staples_for(user)
     return {
         "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
         "recipes": makeable_recipes(user=user),
+        "staples": staples,
+        # Recipe cards grey out only the staples this user actually has.
+        "available_staple_ids": {s.pk for s in staples if s.has_it},
     }
 
 
@@ -83,6 +98,33 @@ def remove_ingredient(request, pk):
         name = item.ingredient.name
         item.delete()
         messages.success(request, f"Removed {name}")
+    return after_change(request)
+
+
+@login_required
+@require_POST
+def update_staples(request):
+    """SR-3.4: save which staples ("Kitchen basics") this user has.
+
+    The form sends the ids of the ticked staples; every other staple is
+    recorded as missing. Ids that aren't staples are ignored.
+    """
+    ticked = set()
+    for value in request.POST.getlist("staples"):
+        try:
+            ticked.add(int(value))
+        except ValueError:
+            continue
+    staple_ids = set(Ingredient.objects.filter(is_staple=True).values_list("pk", flat=True))
+    missing = staple_ids - ticked
+    with transaction.atomic():
+        MissingStaple.objects.filter(user=request.user).exclude(ingredient_id__in=missing).delete()
+        already = set(
+            MissingStaple.objects.filter(user=request.user).values_list("ingredient_id", flat=True)
+        )
+        MissingStaple.objects.bulk_create(
+            MissingStaple(user=request.user, ingredient_id=pk) for pk in missing - already
+        )
     return after_change(request)
 
 
