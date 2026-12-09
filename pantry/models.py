@@ -1,3 +1,4 @@
+import difflib
 import re
 
 from django.conf import settings
@@ -64,15 +65,7 @@ class IngredientAlias(models.Model):
         return f"{self.alias} -> {self.ingredient.name}"
 
 
-def resolve_ingredient(name):
-    """Return the canonical Ingredient for `name`.
-
-    Tries the name as typed, then its simple singulars (SCRUM-62), each as an
-    alias (SCRUM-61) and as an ingredient, so "zucchinis" -> courgette and
-    "eggs" -> egg. Creates a new ingredient only if nothing matches.
-    """
-    cleaned = normalise(name)
-    candidates = singular_candidates(cleaned)
+def _find_known_ingredient(candidates):
     aliases = {
         a.alias: a.ingredient
         for a in IngredientAlias.objects.select_related("ingredient").filter(alias__in=candidates)
@@ -83,6 +76,41 @@ def resolve_ingredient(name):
             return aliases[candidate]
         if candidate in ingredients:
             return ingredients[candidate]
+    return None
+
+
+def close_ingredient_match(name, *, only_known_in_recipes=False):
+    """SR-4.7: return the closest known ingredient or alias name for `name`, or None."""
+    cleaned = normalise(name)
+    if not cleaned:
+        return None
+    if only_known_in_recipes:
+        ingredient_names = (
+            Ingredient.objects.filter(
+                models.Q(recipes__isnull=False) | models.Q(is_staple=True) | models.Q(aliases__isnull=False)
+            )
+            .exclude(name=cleaned)
+            .values_list("name", flat=True)
+        )
+    else:
+        ingredient_names = Ingredient.objects.exclude(name=cleaned).values_list("name", flat=True)
+    alias_names = IngredientAlias.objects.exclude(alias=cleaned).values_list("alias", flat=True)
+    pool = sorted(set(ingredient_names) | set(alias_names))
+    matches = difflib.get_close_matches(cleaned, pool, n=1, cutoff=0.6)
+    return matches[0] if matches else None
+
+
+def resolve_ingredient(name):
+    """Return the canonical Ingredient for `name`.
+
+    Tries the name as typed, then its simple singulars (SCRUM-62), each as an
+    alias (SCRUM-61) and as an ingredient, so "zucchinis" -> courgette and
+    "eggs" -> egg. Creates a new ingredient only if nothing matches.
+    """
+    cleaned = normalise(name)
+    existing = _find_known_ingredient(singular_candidates(cleaned))
+    if existing is not None:
+        return existing
     ingredient, _ = Ingredient.objects.get_or_create(name=cleaned)
     return ingredient
 

@@ -2,9 +2,28 @@
 {# Rendered inside home.html, and returned on its own to HTMX requests from add/remove. #}
 <div id="fridge-and-suggestions">
   {% if messages %}
-    <ul role="alert">
+    <ul class="messages">
       {% for message in messages %}
-        <li>{{ message }}</li>
+        <li class="message{% if message.tags %} message-{{ message.tags }}{% endif %}"
+            role="{% if 'error' in message.tags %}alert{% else %}status{% endif %}">
+          {{ message }}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% if ingredient_suggestions %}
+    <ul class="ingredient-suggestions" role="status">
+      {% for s in ingredient_suggestions %}
+        <li>
+          We don't know '{{ s.typed }}'. Did you mean {{ s.suggestion }}?
+          <form method="post" action="{% url 'swap_ingredient' s.item_id %}" style="display:inline"
+                hx-post="{% url 'swap_ingredient' s.item_id %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+            {% csrf_token %}
+            <input type="hidden" name="replacement" value="{{ s.suggestion }}">
+            <button type="submit">Use {{ s.suggestion }}</button>
+          </form>
+        </li>
       {% endfor %}
     </ul>
   {% endif %}
@@ -14,8 +33,11 @@
     {% if pantry %}
       <ul>
         {% for item in pantry %}
-          <li>
+          <li{% if not item.used_in_recipes %} class="unused-ingredient"{% endif %}>
             {{ item.ingredient.name }}
+            {% if not item.used_in_recipes %}
+              <span class="unused-note">(not used in any recipe yet)</span>
+            {% endif %}
             <form method="post" action="{% url 'remove_ingredient' item.pk %}" style="display:inline"
                   hx-post="{% url 'remove_ingredient' item.pk %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
               {% csrf_token %}<button type="submit" aria-label="Remove {{ item.ingredient.name }}">x</button>
