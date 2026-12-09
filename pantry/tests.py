@@ -1114,7 +1114,7 @@ class UnknownIngredientFeedbackTests(TestCase):
         resp = self.client.post(reverse("add_ingredient"), {"names": "egg, chiken, saffron, salt"}, follow=True)
         self.assertContains(resp, "Added egg, salt")  # known ingredients (staples included)
         self.assertContains(resp, "We don't know 'chiken'. Did you mean chicken?")
-        self.assertContains(resp, "Added 'saffron'. No recipes use it yet")
+        self.assertContains(resp, "Added &#x27;saffron&#x27;. No recipes use it yet")  # quotes are HTML-escaped
         self.assertNotContains(resp, "Added egg, chiken")
         self.assertContains(resp, "Kitchen basics")  # SR-3.4 section still rendered alongside
         self.assertContains(resp, "<h3>Fried egg</h3>", html=True)
