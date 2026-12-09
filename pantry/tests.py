@@ -93,6 +93,71 @@ class AuthTests(TestCase):
         self.assertNotContains(self.client.get(reverse("home")), "Removed egg")
 
 
+class UserPantryTests(TestCase):
+    """SCRUM-48: PantryItem is scoped per user and persists across sessions."""
+
+    def setUp(self):
+        Recipe.objects.all().delete()
+        make_recipe("Omelette", "egg", "butter")
+        make_recipe("Cheese toast", "bread", "cheese")
+        self.alice = User.objects.create_user(username="alice", password="strong-password-123")
+        self.bob = User.objects.create_user(username="bob", password="strong-password-123")
+
+    def test_two_users_have_separate_pantries_and_suggestions(self):
+        self.client.force_login(self.alice)
+        self.client.post(reverse("add_ingredient"), {"names": "egg, butter"})
+
+        self.client.force_login(self.bob)
+        self.client.post(reverse("add_ingredient"), {"names": "bread, cheese"})
+
+        bob_home = self.client.get(reverse("home"))
+        self.assertEqual(
+            sorted(item.ingredient.name for item in bob_home.context["pantry"]),
+            ["bread", "cheese"],
+        )
+        self.assertEqual([r.name for r in bob_home.context["recipes"]], ["Cheese toast"])
+        self.assertNotContains(bob_home, "Omelette")
+
+        self.client.force_login(self.alice)
+        alice_home = self.client.get(reverse("home"))
+        self.assertEqual(
+            sorted(item.ingredient.name for item in alice_home.context["pantry"]),
+            ["butter", "egg"],
+        )
+        self.assertEqual([r.name for r in alice_home.context["recipes"]], ["Omelette"])
+        self.assertNotContains(alice_home, "Cheese toast")
+
+    def test_same_ingredient_can_be_owned_by_two_users(self):
+        self.client.force_login(self.alice)
+        self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        self.client.force_login(self.bob)
+        self.client.post(reverse("add_ingredient"), {"names": "egg"})
+
+        bob_item = PantryItem.objects.get(user=self.bob)
+        self.client.post(reverse("remove_ingredient", args=[bob_item.pk]))
+
+        self.assertTrue(PantryItem.objects.filter(user=self.alice, ingredient__name="egg").exists())
+        self.assertFalse(PantryItem.objects.filter(user=self.bob).exists())
+
+    def test_items_persist_across_logout_and_login(self):
+        self.assertTrue(self.client.login(username="alice", password="strong-password-123"))
+        self.client.post(reverse("add_ingredient"), {"names": "bread, cheese"})
+        self.client.logout()
+
+        self.assertRedirects(
+            self.client.get(reverse("home")),
+            f"{reverse('login')}?next={reverse('home')}",
+        )
+
+        self.assertTrue(self.client.login(username="alice", password="strong-password-123"))
+        alice_home = self.client.get(reverse("home"))
+        self.assertEqual(
+            sorted(item.ingredient.name for item in alice_home.context["pantry"]),
+            ["bread", "cheese"],
+        )
+        self.assertEqual([r.name for r in alice_home.context["recipes"]], ["Cheese toast"])
+
+
 class AddIngredientTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="tester", password="strong-password-123")
@@ -191,13 +256,15 @@ class MatchingTests(TestCase):
     def setUp(self):
         # Migration 0002 seeds real recipes; remove them so each test
         # controls exactly which recipes exist.
+        self.user = User.objects.create_user(username="matcher", password="strong-password-123")
+        self.client.force_login(self.user)
         Recipe.objects.all().delete()
         self.omelette = make_recipe("Omelette", "egg", "butter")
         self.toast = make_recipe("Cheese toast", "bread", "cheese")
 
     def have(self, *names):
         for n in names:
-            PantryItem.objects.create(ingredient=Ingredient.objects.get_or_create(name=n)[0])
+            PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get_or_create(name=n)[0])
 
     def names(self):
         return sorted(r.name for r in makeable_recipes())
@@ -224,9 +291,7 @@ class MatchingTests(TestCase):
         self.assertEqual(self.names(), ["Buttered toast", "Omelette"])
 
     def test_sr_3_1_no_match_shows_message_on_home(self):
-        user = User.objects.create_user(username="matcher", password="strong-password-123")
-        self.client.force_login(user)
-        PantryItem.objects.create(user=user, ingredient=Ingredient.objects.get_or_create(name="egg")[0])
+        self.have("egg")
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, "No recipes match")
 
@@ -422,8 +487,9 @@ class RecipeFixtureTests(TestCase):
         self.assertEqual(Ingredient.objects.count(), ingredients)
 
     def test_fixture_recipes_match_a_pantry(self):  # KUR-02 with real data
+        user = User.objects.create_user(username="fixture", password="strong-password-123")
         for n in ["bread", "cheese"]:
-            PantryItem.objects.create(ingredient=Ingredient.objects.get(name=n))
+            PantryItem.objects.create(user=user, ingredient=Ingredient.objects.get(name=n))
         self.assertIn("Cheese toast", [r.name for r in makeable_recipes()])
 
 
