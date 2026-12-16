@@ -2,7 +2,7 @@
 
 Tell Fridge Forward what's in your fridge and it tells you what you can cook with it, and only that.
 
-> **Status: early MVP.** It is deliberately rough so that it can be improved step by step. There is only minimal styling, no user accounts and a dataset of 39 recipes. See [Known limitations & next steps](#known-limitations--next-steps).
+> **Status: early MVP.** It is deliberately rough so that it can be improved step by step. There is only minimal styling and a dataset of 39 recipes. See [Known limitations & next steps](#known-limitations--next-steps).
 
 ---
 
@@ -39,6 +39,7 @@ The app is built against these requirements. Every change should keep them worki
 | KUR-02 | The user shall be able to receive recipe suggestions based on the ingredients they have recorded. | "You can make" section, filled by `makeable_recipes()` | `MatchingTests` |
 | KUR-03 | Only recipes that can be made with the ingredients they have are offered. If none match, none are offered. | `makeable_recipes()` returns a recipe only if **every** one of its ingredients is in the pantry | `MatchingTests` (`test_sr_2_2_*`, `test_sr_3_1_*`) |
 | KUR-04 | Ingredients can be added quickly and easily, with no instructions or training. | One autofocused text box, comma-separated entry, autocomplete from known ingredients, case and whitespace ignored | `test_add_comma_separated_and_normalised` |
+| KUR-05 | The user shall have a private account so their ingredients are saved between visits and cannot be seen by other users. | Django auth: sign up (with email), log in/out, password reset and change, delete account and all data. `PantryItem` and `MissingStaple` belong to a user. Privacy note on the sign-up page | `AuthTests`, `UserPantryTests`, `AccountTests` (`test_kur_05_*`) |
 
 ---
 
@@ -181,7 +182,8 @@ fridge-forward/
 └── pantry/                     # The one app: all features live here
     ├── models.py               # Ingredient, PantryItem, Recipe
     ├── services.py             # makeable_recipes(): the matching logic
-    ├── views.py                # home, add_ingredient, remove_ingredient
+    ├── views.py                # home, add/remove ingredient, signup, account pages
+    ├── forms.py                # SignUpForm (adds email), DeleteAccountForm
     ├── urls.py                 # URL routes for the views above
     ├── admin.py                # Registers models with the Django admin
     ├── benchmark.py            # Generates dummy recipes for performance checks
@@ -191,7 +193,9 @@ fridge-forward/
     ├── templates/pantry/
     │   ├── home.html           # The single page
     │   ├── _fridge_and_suggestions.html # Pantry list + suggestions (swapped in by HTMX)
-    │   └── _recipe_card.html   # One suggested recipe (name, ingredients, method)
+    │   ├── _recipe_card.html   # One suggested recipe (name, ingredients, method)
+    │   └── account*.html       # Account page, delete confirmation, "deleted" page
+    ├── templates/registration/ # Login, sign-up, password reset and change pages
     ├── fixtures/
     │   └── recipes.json        # The recipe dataset (load with `loaddata recipes`)
     └── migrations/
@@ -208,6 +212,13 @@ fridge-forward/
 | `/add/` | POST | `add_ingredient` | Adds one or more comma-separated ingredients, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
 | `/remove/<id>/` | POST | `remove_ingredient` | Removes a pantry item, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
 | `/staples/` | POST | `update_staples` | Saves which "Kitchen basics" (staples) the user has, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
+| `/signup/` | GET/POST | `signup` | Create an account (username, email, password). Shows what data is stored |
+| `/account/` | GET | `account` | Account details, with links to change password and delete the account |
+| `/account/delete/` | GET/POST | `delete_account` | Asks for the password, then deletes the user and all their data (KUR-05) |
+| `/account/deleted/` | GET | `account_deleted` | Confirms the account is gone |
+| `/accounts/login/`, `/accounts/logout/` | GET/POST | Django auth | Log in and out |
+| `/accounts/password_reset/` … | GET/POST | Django auth | Forgotten-password flow: enter email, get a link, choose a new password |
+| `/accounts/password_change/` | GET/POST | Django auth | Change password while logged in |
 | `/admin/` | GET/POST | Django admin | Manage recipes and ingredients |
 
 The add and remove routes use the standard *Post/Redirect/Get* pattern: they change data and then redirect, so refreshing the page never re-submits a form.
@@ -242,6 +253,17 @@ name (unique, lowercase) ◄──ingredient (one-to-one)       name
 - **Ingredient** is the master list of ingredient names. It is shared by the pantry and recipes, which is what makes matching possible. Names are **normalised** (spaces trimmed, lowercased) whenever they are saved, so `" Eggs "` and `"eggs"` are the same ingredient.
 - **PantryItem** is "the user has this ingredient right now". It is one-to-one with `Ingredient`, so an ingredient can't be in the pantry twice.
 - **Recipe** has a name, free-text instructions, and the set of ingredients it needs.
+
+### Accounts and privacy (KUR-05)
+
+Everyone has their own account, and every pantry query is filtered by `request.user`, so nobody can see or change another user's ingredients.
+
+- **Sign up** asks for a username, email and password. The email is only used for password resets and must be unique, so a reset link can only reach one account. A short "What we store" note on the sign-up page lists exactly what is kept.
+- **Forgotten password:** "Forgotten your password?" on the login page uses Django's `PasswordResetView`. For now the email is **printed in the `runserver` console** (`EMAIL_BACKEND` is the console backend in `settings.py`), so copy the link from there. The page gives the same answer whether or not the email exists.
+- **Change password** and **Delete account** are on the **Account** page (header link). Deleting asks for the password, then removes the user, their `PantryItem` and `MissingStaple` rows (`on_delete=CASCADE`), and any ingredient only that user ever typed. Shared ingredients (recipes, aliases, staples, curated, or in someone else's pantry) are kept.
+- `pantry` is listed **before** `django.contrib.admin` in `INSTALLED_APPS`, so our `registration/` templates are used instead of the admin-styled defaults.
+
+Accounts created before email was added have no email address, so they can't use password reset.
 
 ### Matching logic (KUR-02 / KUR-03)
 
@@ -372,7 +394,8 @@ Tests are in `pantry/tests.py`. Each test is labelled with the KUR or SR it cove
 These are known gaps, not bugs. They are good first tasks for someone new to the project.
 
 **Product**
-- [ ] **Single shared pantry.** There are no user accounts, so everyone using the same server shares one fridge. *Next step: Django auth, and a `user` field on `PantryItem`.*
+- [x] ~~**Single shared pantry.**~~ Each user has their own account and pantry, with password reset and account deletion (KUR-05, SCRUM-78).
+- [ ] **Password reset emails only go to the console.** *Next step: configure an SMTP backend and a real `DEFAULT_FROM_EMAIL` before deploying.*
 - [ ] **Exact-name matching.** `egg` vs `eggs` and `tomato` vs `tomatoes` count as different ingredients. *Next step: an alias or plural table, or always choosing from the known list.*
 - [ ] **Staples count like any other ingredient.** If you didn't add `salt`, Scrambled eggs won't appear. *Next step: an "always have" flag for pantry staples.*
 - [ ] **No quantities.** "Have eggs" is all-or-nothing.

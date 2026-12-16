@@ -583,6 +583,44 @@ input:not([type]) {
   font-weight: 600;
 }
 
+/* Account pages (SCRUM-78) */
+.privacy-note {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.privacy-note h3 {
+  margin: 0 0 0.375rem;
+  font-size: 1rem;
+  color: var(--color-text);
+}
+
+.account-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.375rem 1rem;
+  margin: 0 0 1rem;
+}
+
+.account-details dt {
+  font-weight: 600;
+}
+
+.account-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.danger-zone {
+  border-color: var(--color-danger);
+}
+
+.danger-link {
+  color: var(--color-danger);
+}
+
 /* Tablet and desktop breakpoints */
 @media (min-width: 36rem) {
   .add-form-row {
