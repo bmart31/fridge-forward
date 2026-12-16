@@ -893,6 +893,7 @@ class CookedConfirmationUITests(TestCase):
                     f'<input type="checkbox" name="ingredients" value="{egg.pk}" checked>',
                     html=True,
                 )
+                self.assertContains(resp, f'action="{reverse("cooked_recipe", args=[self.fried_egg.pk])}"')
                 self.assertNotContains(resp, "salt")
                 self.assertNotContains(resp, "oil")
                 self.assertNotContains(resp, "bread")
@@ -1077,3 +1078,70 @@ class CookedUndoTests(TestCase):
 
         self.client.logout()
         self.assertRedirects(self.client.post(url), f"{reverse('login')}?next={url}")
+
+
+class CookedEndToEndAndEdgeCaseTests(TestCase):
+    """SCRUM-94: end-to-end KUR-01/KUR-03 flow and edge cases for cooked & undo."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="e2ecook", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.toast = make_recipe("Cheese toast", "bread", "cheese")
+        self.salted_water = make_recipe("Salted water", "salt", "water")
+        self.bread = Ingredient.objects.get(name="bread")
+        self.cheese = Ingredient.objects.get(name="cheese")
+        PantryItem.objects.create(user=self.user, ingredient=self.bread)
+        PantryItem.objects.create(user=self.user, ingredient=self.cheese)
+
+    def test_staples_only_recipe_confirmation_has_no_checkboxes(self):
+        resp = self.client.get(reverse("confirm_cooked", args=[self.salted_water.pk]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "All ingredients for Salted water are staples")
+        self.assertNotContains(resp, 'type="checkbox"')
+        self.assertNotContains(resp, "Confirm removal")
+
+    def test_empty_selection_post_leaves_pantry_and_suggestions_unchanged(self):
+        resp = self.client.post(reverse("cooked_recipe", args=[self.toast.pk]), {}, follow=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "cheese"],
+        )
+        self.assertEqual(makeable_recipes(user=self.user), [self.toast, self.salted_water])
+        self.assertNotContains(resp, 'class="cooked-undo-banner"')
+        self.assertNotIn("undo_cooked", self.client.session)
+
+    def test_kur_01_kur_03_end_to_end_cook_refresh_and_undo_flow(self):
+        # Initially Cheese toast is makeable (KUR-03).
+        self.assertIn(self.toast, makeable_recipes(user=self.user))
+
+        # Confirm page -> submit partial removal (only bread ticked, cheese kept).
+        confirm_resp = self.client.get(reverse("confirm_cooked", args=[self.toast.pk]))
+        self.assertEqual(confirm_resp.status_code, 200)
+
+        cook_resp = self.client.post(
+            reverse("cooked_recipe", args=[self.toast.pk]),
+            {"ingredients": [self.bread.pk]},
+            follow=True,
+        )
+        # KUR-01 / KUR-03: bread is gone, cheese stays, Cheese toast is no longer makeable.
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["cheese"],
+        )
+        self.assertNotIn(self.toast, makeable_recipes(user=self.user))
+        self.assertContains(cook_resp, "Cooked Cheese toast — removed bread.")
+
+        # A plain refresh hides the one-time banner, while Undo can still be invoked if needed.
+        refresh_resp = self.client.get(reverse("home"))
+        self.assertNotContains(refresh_resp, "Cooked Cheese toast — removed bread.")
+
+        # Undo restores bread and makes Cheese toast makeable again.
+        undo_resp = self.client.post(reverse("undo_cooked"), follow=True)
+        self.assertIn(self.toast, makeable_recipes(user=self.user))
+        self.assertContains(undo_resp, "Restored bread.")
+
+    def test_cooked_recipe_returns_404_for_missing_recipe(self):
+        resp = self.client.post(reverse("cooked_recipe", args=[99999]), {"ingredients": [self.bread.pk]})
+        self.assertEqual(resp.status_code, 404)
