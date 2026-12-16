@@ -19,7 +19,11 @@
       "Bash(git commit *)",
       "Bash(python3 -)",
       "Bash(git branch *)",
-      "Bash(git push *)"
+      "Bash(git push *)",
+      "Bash(python -)",
+      "Bash(.venv/bin/python -)",
+      "Bash(.venv/bin/python manage.py test)",
+      "Bash(.venv/bin/python manage.py check)"
     ]
   }
 }
