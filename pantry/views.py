@@ -109,6 +109,40 @@ def confirm_cooked(request, pk):
 
 
 @login_required
+@require_POST
+def cooked_recipe(request, pk):
+    """KUR-01 / KUR-03: batch-remove ticked non-staple ingredients after cooking."""
+    recipe = get_object_or_404(Recipe, pk=pk)
+    ingredient_ids = []
+    for raw in request.POST.getlist("ingredients"):
+        try:
+            ingredient_ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+
+    if ingredient_ids:
+        with transaction.atomic():
+            removed = list(
+                PantryItem.objects.filter(
+                    user=request.user,
+                    ingredient__is_staple=False,
+                    ingredient__recipes=recipe,
+                    ingredient_id__in=ingredient_ids,
+                )
+                .order_by("ingredient__name")
+                .values_list("pk", "ingredient__name")
+            )
+            if removed:
+                PantryItem.objects.filter(
+                    user=request.user,
+                    pk__in=[item_pk for item_pk, _ in removed],
+                ).delete()
+                names = ", ".join(name for _, name in removed)
+                messages.success(request, f"Cooked {recipe.name} — removed {names}.")
+    return after_change(request)
+
+
+@login_required
 @require_GET
 def search_ingredients(request):
     # SCRUM-60: autocomplete for the add box, once 2+ characters are typed.

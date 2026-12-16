@@ -1,7 +1,7 @@
 <div id="cooked-panel-{{ recipe.pk }}" class="cooked-panel cooked-confirm">
   {% if removable_ingredients %}
-    <form method="post" action="{% url 'confirm_cooked' recipe.pk %}"
-          hx-post="{% url 'confirm_cooked' recipe.pk %}"
+    <form method="post" action="{% url 'cooked_recipe' recipe.pk %}"
+          hx-post="{% url 'cooked_recipe' recipe.pk %}"
           hx-target="#fridge-and-suggestions"
           hx-swap="outerHTML">
       {% csrf_token %}

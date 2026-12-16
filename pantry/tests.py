@@ -911,3 +911,81 @@ class CookedConfirmationUITests(TestCase):
         self.client.logout()
         url = reverse("confirm_cooked", args=[self.fried_egg.pk])
         self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+
+
+class CookedBatchRemoveTests(TestCase):
+    """SCRUM-92: batch-remove ticked non-staples in one POST and refresh suggestions."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="batchcook", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.omelette = make_recipe("Omelette", "egg", "butter", "cheese")
+        self.toast = make_recipe("Cheese toast", "bread", "cheese")
+        for n in ("egg", "butter", "cheese", "bread", "salt"):
+            PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get(name=n))
+
+    def test_batch_post_removes_ticked_keeps_unticked_and_updates_suggestions(self):
+        egg = Ingredient.objects.get(name="egg")
+        butter = Ingredient.objects.get(name="butter")
+        url = reverse("cooked_recipe", args=[self.omelette.pk])
+
+        resp = self.client.post(url, {"ingredients": [egg.pk, butter.pk]}, follow=True)
+        self.assertRedirects(resp, reverse("home"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "cheese", "salt"],
+        )
+        self.assertNotContains(resp, "<h3>Omelette</h3>", html=True)
+        self.assertContains(resp, "<h3>Cheese toast</h3>", html=True)
+        self.assertContains(resp, "Cooked Omelette — removed butter, egg.")
+
+    def test_htmx_batch_post_updates_pantry_and_suggestions_in_place(self):
+        egg = Ingredient.objects.get(name="egg")
+        butter = Ingredient.objects.get(name="butter")
+        cheese = Ingredient.objects.get(name="cheese")
+        url = reverse("cooked_recipe", args=[self.omelette.pk])
+
+        resp = self.client.post(
+            url,
+            {"ingredients": [egg.pk, butter.pk, cheese.pk]},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTemplateUsed(resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(resp, "pantry/home.html")
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "salt"],
+        )
+        self.assertNotContains(resp, "<h3>Omelette</h3>", html=True)
+        self.assertNotContains(resp, "<h3>Cheese toast</h3>", html=True)
+        self.assertContains(resp, "No recipes found with your current ingredients")
+
+    def test_batch_post_ignores_staples_unrelated_items_invalid_ids_and_other_users(self):
+        bob = User.objects.create_user(username="bob", password="strong-password-123")
+        egg = Ingredient.objects.get(name="egg")
+        salt = Ingredient.objects.get(name="salt")
+        bread = Ingredient.objects.get(name="bread")
+        PantryItem.objects.create(user=bob, ingredient=egg)
+
+        url = reverse("cooked_recipe", args=[self.omelette.pk])
+        resp = self.client.post(
+            url,
+            {"ingredients": [salt.pk, bread.pk, "not-an-id", egg.pk]},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "butter", "cheese", "salt"],
+        )
+        self.assertTrue(PantryItem.objects.filter(user=bob, ingredient=egg).exists())
+
+    def test_cooked_recipe_requires_post_and_login(self):
+        url = reverse("cooked_recipe", args=[self.omelette.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        self.client.logout()
+        self.assertRedirects(self.client.post(url), f"{reverse('login')}?next={url}")
