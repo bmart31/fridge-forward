@@ -852,3 +852,62 @@ class SingularSeedTests(TestCase):
         names = set(Ingredient.objects.values_list("name", flat=True))
         self.assertTrue({"egg", "tomato"} <= names)
         self.assertFalse({"eggs", "tomatoes"} & names)
+
+
+class CookedConfirmationUITests(TestCase):
+    """SCRUM-91: 'I cooked this' button and pre-ticked non-staple confirmation UI."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="cook", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.fried_egg = make_recipe("Fried egg", "egg", "salt", "oil")
+        self.toast = make_recipe("Cheese toast", "bread", "cheese")
+        for n in ("egg", "salt", "bread", "cheese"):
+            PantryItem.objects.create(user=self.user, ingredient=Ingredient.objects.get(name=n))
+
+    def test_every_recipe_card_shows_i_cooked_this_button(self):
+        resp = self.client.get(reverse("home"))
+        cards = resp.content.decode().split('<article class="recipe-card">')[1:]
+        self.assertEqual(len(cards), 2)
+        for card in cards:
+            self.assertIn(">I cooked this</button>", card)
+        self.assertContains(resp, f'action="{reverse("confirm_cooked", args=[self.fried_egg.pk])}"')
+        self.assertContains(resp, f'hx-get="{reverse("confirm_cooked", args=[self.toast.pk])}"')
+
+    def test_confirm_cooked_lists_only_pantry_non_staples_pre_ticked(self):
+        egg = Ingredient.objects.get(name="egg")
+        url = reverse("confirm_cooked", args=[self.fried_egg.pk])
+
+        for headers in ({}, {"HTTP_HX_REQUEST": "true"}):
+            with self.subTest(htmx=bool(headers)):
+                resp = self.client.get(url, **headers)
+                self.assertEqual(resp.status_code, 200)
+                if headers:
+                    self.assertTemplateUsed(resp, "pantry/_cooked_confirm.html")
+                    self.assertTemplateNotUsed(resp, "pantry/cooked_confirm.html")
+                else:
+                    self.assertTemplateUsed(resp, "pantry/cooked_confirm.html")
+                self.assertContains(
+                    resp,
+                    f'<input type="checkbox" name="ingredients" value="{egg.pk}" checked>',
+                    html=True,
+                )
+                self.assertNotContains(resp, "salt")
+                self.assertNotContains(resp, "oil")
+                self.assertNotContains(resp, "bread")
+
+    def test_htmx_cancel_restores_trigger_button(self):
+        url = reverse("confirm_cooked", args=[self.fried_egg.pk])
+        resp = self.client.get(url, {"cancel": "1"}, HTTP_HX_REQUEST="true")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTemplateUsed(resp, "pantry/_cooked_trigger.html")
+        self.assertContains(resp, "I cooked this")
+
+    def test_confirm_cooked_requires_login_and_404s_for_missing_recipe(self):
+        missing_url = reverse("confirm_cooked", args=[99999])
+        self.assertEqual(self.client.get(missing_url).status_code, 404)
+
+        self.client.logout()
+        url = reverse("confirm_cooked", args=[self.fried_egg.pk])
+        self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")

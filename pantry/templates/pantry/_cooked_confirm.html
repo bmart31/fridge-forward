@@ -1,0 +1,36 @@
+<div id="cooked-panel-{{ recipe.pk }}" class="cooked-panel cooked-confirm">
+  {% if removable_ingredients %}
+    <form method="post" action="{% url 'confirm_cooked' recipe.pk %}"
+          hx-post="{% url 'confirm_cooked' recipe.pk %}"
+          hx-target="#fridge-and-suggestions"
+          hx-swap="outerHTML">
+      {% csrf_token %}
+      <fieldset>
+        <legend>Remove used ingredients for {{ recipe.name }} (untick any you still have):</legend>
+        <ul class="cooked-checklist">
+          {% for ingredient in removable_ingredients %}
+            <li>
+              <label>
+                <input type="checkbox" name="ingredients" value="{{ ingredient.pk }}" checked>
+                {{ ingredient.name }}
+              </label>
+            </li>
+          {% endfor %}
+        </ul>
+      </fieldset>
+      <div class="cooked-actions">
+        <button type="submit">Confirm removal</button>
+        <a href="{% url 'home' %}"
+           hx-get="{% url 'confirm_cooked' recipe.pk %}?cancel=1"
+           hx-target="#cooked-panel-{{ recipe.pk }}"
+           hx-swap="outerHTML">Cancel</a>
+      </div>
+    </form>
+  {% else %}
+    <p>All ingredients for {{ recipe.name }} are staples or already removed from your fridge.</p>
+    <a href="{% url 'home' %}"
+       hx-get="{% url 'confirm_cooked' recipe.pk %}?cancel=1"
+       hx-target="#cooked-panel-{{ recipe.pk }}"
+       hx-swap="outerHTML">Cancel</a>
+  {% endif %}
+</div>

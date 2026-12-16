@@ -4,11 +4,11 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Ingredient, IngredientAlias, PantryItem, normalise, resolve_ingredient
+from .models import Ingredient, IngredientAlias, PantryItem, Recipe, normalise, resolve_ingredient
 from .services import makeable_recipes
 
 
@@ -84,6 +84,28 @@ def remove_ingredient(request, pk):
         item.delete()
         messages.success(request, f"Removed {name}")
     return after_change(request)
+
+
+@login_required
+@require_GET
+def confirm_cooked(request, pk):
+    """Show the non-staple ingredients in the user's pantry to remove after cooking."""
+    recipe = get_object_or_404(Recipe, pk=pk)
+    if request.GET.get("cancel") and request.headers.get("HX-Request"):
+        return render(request, "pantry/_cooked_trigger.html", {"recipe": recipe})
+
+    pantry_ingredient_ids = PantryItem.objects.filter(user=request.user).values("ingredient_id")
+    removable_ingredients = recipe.ingredients.filter(
+        is_staple=False,
+        pk__in=pantry_ingredient_ids,
+    ).order_by("name")
+    context = {
+        "recipe": recipe,
+        "removable_ingredients": removable_ingredients,
+    }
+    if request.headers.get("HX-Request"):
+        return render(request, "pantry/_cooked_confirm.html", context)
+    return render(request, "pantry/cooked_confirm.html", context)
 
 
 @login_required
