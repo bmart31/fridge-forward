@@ -1,0 +1,8 @@
+<div id="cooked-panel-{{ recipe.pk }}" class="cooked-panel">
+  <form method="get" action="{% url 'confirm_cooked' recipe.pk %}"
+        hx-get="{% url 'confirm_cooked' recipe.pk %}"
+        hx-target="#cooked-panel-{{ recipe.pk }}"
+        hx-swap="outerHTML">
+    <button type="submit">I cooked this</button>
+  </form>
+</div>
