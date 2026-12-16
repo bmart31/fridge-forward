@@ -15,5 +15,6 @@ urlpatterns = [
     path("cooked/<int:pk>/", views.confirm_cooked, name="confirm_cooked"),
     path("cooked/<int:pk>/done/", views.cooked_recipe, name="cooked_recipe"),
     path("cooked/undo/", views.undo_cooked, name="undo_cooked"),
+    path("use-by/<int:pk>/", views.set_use_by, name="set_use_by"),
     path("ingredients/search", views.search_ingredients, name="search_ingredients"),
 ]
