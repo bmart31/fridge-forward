@@ -96,6 +96,8 @@ class PantryItem(models.Model):
     )
     ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE)
     added_at = models.DateTimeField(auto_now_add=True)
+    # SR-7.1: optional use-by date recorded after quick-adding an item.
+    use_by = models.DateField(null=True, blank=True)
 
     class Meta:
         constraints = [

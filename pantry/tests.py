@@ -1,10 +1,12 @@
 import time
+from datetime import date, timedelta
 from io import StringIO
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from .benchmark import create_dummy_recipes
 from .models import Ingredient, IngredientAlias, PantryItem, Recipe, resolve_ingredient
@@ -852,3 +854,101 @@ class SingularSeedTests(TestCase):
         names = set(Ingredient.objects.values_list("name", flat=True))
         self.assertTrue({"egg", "tomato"} <= names)
         self.assertFalse({"eggs", "tomatoes"} & names)
+
+
+class UseByDateTests(TestCase):
+    """SCRUM-85 / SR-7.1: optional use-by date recorded next to each pantry item."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="useby", password="strong-password-123")
+        self.client.force_login(self.user)
+
+    def test_sr_7_1_add_item_works_with_no_date_and_add_box_stays_text_only(self):
+        home_resp = self.client.get(reverse("home"))
+        add_form = home_resp.content.decode().split("</form>", 2)[1]
+        self.assertIn('action="/add/"', add_form)
+        self.assertNotIn('type="date"', add_form)
+
+        resp = self.client.post(reverse("add_ingredient"), {"names": "milk"}, follow=True)
+        self.assertEqual(resp.status_code, 200)
+        item = PantryItem.objects.get(user=self.user, ingredient__name="milk")
+        self.assertIsNone(item.use_by)
+        self.assertContains(resp, f'action="{reverse("set_use_by", args=[item.pk])}"')
+        self.assertContains(resp, 'type="date" name="use_by"')
+        self.assertContains(resp, 'name="days" value="0"')
+        self.assertContains(resp, 'name="days" value="3"')
+        self.assertContains(resp, 'name="days" value="7"')
+
+    def test_sr_7_1_set_change_and_clear_use_by_date_htmx_and_post(self):
+        self.client.post(reverse("add_ingredient"), {"names": "milk"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="milk")
+        url = reverse("set_use_by", args=[item.pk])
+
+        # Set via HTMX
+        htmx_resp = self.client.post(url, {"use_by": "2026-12-25"}, HTTP_HX_REQUEST="true")
+        self.assertEqual(htmx_resp.status_code, 200)
+        self.assertTemplateUsed(htmx_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(htmx_resp, "pantry/home.html")
+        item.refresh_from_db()
+        self.assertEqual(item.use_by, date(2026, 12, 25))
+        self.assertContains(htmx_resp, 'value="2026-12-25"')
+        self.assertContains(htmx_resp, 'name="clear"')
+
+        # Change via normal form POST
+        post_resp = self.client.post(url, {"use_by": "2026-12-30"}, follow=True)
+        self.assertEqual(post_resp.status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual(item.use_by, date(2026, 12, 30))
+        self.assertContains(post_resp, 'value="2026-12-30"')
+
+        # Clear via empty date input
+        clear_empty = self.client.post(url, {"use_by": ""}, HTTP_HX_REQUEST="true")
+        self.assertEqual(clear_empty.status_code, 200)
+        item.refresh_from_db()
+        self.assertIsNone(item.use_by)
+        self.assertNotContains(clear_empty, 'name="clear"')
+
+        # Set again, then clear via clear button
+        self.client.post(url, {"use_by": "2026-12-31"})
+        clear_btn = self.client.post(url, {"use_by": "2026-12-31", "clear": "1"}, follow=True)
+        self.assertEqual(clear_btn.status_code, 200)
+        item.refresh_from_db()
+        self.assertIsNone(item.use_by)
+
+    def test_sr_7_1_shortcut_buttons_set_today_three_days_and_one_week(self):
+        self.client.post(reverse("add_ingredient"), {"names": "milk"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="milk")
+        url = reverse("set_use_by", args=[item.pk])
+        today = timezone.localdate()
+
+        for days_str, expected in (("0", today), ("3", today + timedelta(days=3)), ("7", today + timedelta(days=7))):
+            with self.subTest(days=days_str):
+                resp = self.client.post(url, {"days": days_str, "use_by": ""}, HTTP_HX_REQUEST="true")
+                self.assertEqual(resp.status_code, 200)
+                item.refresh_from_db()
+                self.assertEqual(item.use_by, expected)
+                self.assertContains(resp, f'value="{expected.isoformat()}"')
+
+    def test_sr_7_1_invalid_date_keeps_previous_value_and_shows_error(self):
+        self.client.post(reverse("add_ingredient"), {"names": "milk"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="milk")
+        item.use_by = date(2026, 12, 20)
+        item.save()
+
+        resp = self.client.post(reverse("set_use_by", args=[item.pk]), {"use_by": "not-a-date"}, follow=True)
+        self.assertContains(resp, "Please enter a valid use-by date.")
+        item.refresh_from_db()
+        self.assertEqual(item.use_by, date(2026, 12, 20))
+
+    def test_sr_7_1_requires_post_and_ignores_other_users_items(self):
+        self.client.post(reverse("add_ingredient"), {"names": "milk"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="milk")
+        url = reverse("set_use_by", args=[item.pk])
+
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        bob = User.objects.create_user(username="bob", password="strong-password-123")
+        self.client.force_login(bob)
+        self.client.post(url, {"use_by": "2026-12-25"})
+        item.refresh_from_db()
+        self.assertIsNone(item.use_by)

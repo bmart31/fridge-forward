@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
@@ -5,6 +7,8 @@ from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
+from django.utils.dateparse import parse_date
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
@@ -83,6 +87,45 @@ def remove_ingredient(request, pk):
         name = item.ingredient.name
         item.delete()
         messages.success(request, f"Removed {name}")
+    return after_change(request)
+
+
+@login_required
+@require_POST
+def set_use_by(request, pk):
+    """SR-7.1: set, change, or clear a pantry item's use-by date."""
+    item = PantryItem.objects.select_related("ingredient").filter(pk=pk, user=request.user).first()
+    if not item:
+        return after_change(request)
+
+    days_raw = request.POST.get("days", "").strip()
+    if request.POST.get("clear"):
+        item.use_by = None
+        item.save(update_fields=["use_by"])
+    elif days_raw:
+        try:
+            offset = int(days_raw)
+        except ValueError:
+            messages.error(request, "Please choose a valid use-by shortcut.")
+        else:
+            if 0 <= offset <= 3650:
+                item.use_by = timezone.localdate() + timedelta(days=offset)
+                item.save(update_fields=["use_by"])
+            else:
+                messages.error(request, "Please choose a valid use-by shortcut.")
+    else:
+        raw = request.POST.get("use_by", "").strip()
+        if not raw:
+            item.use_by = None
+            item.save(update_fields=["use_by"])
+        else:
+            parsed = parse_date(raw)
+            if parsed is None:
+                messages.error(request, "Please enter a valid use-by date.")
+            else:
+                item.use_by = parsed
+                item.save(update_fields=["use_by"])
+
     return after_change(request)
 
 
