@@ -1,10 +1,10 @@
 from datetime import timedelta
 
 from django.contrib import messages
-from django.contrib.auth import login
+from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, OuterRef, Q
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
@@ -12,47 +12,128 @@ from django.utils.dateparse import parse_date
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Ingredient, IngredientAlias, PantryItem, normalise, resolve_ingredient
+from .forms import DeleteAccountForm, SignUpForm
+from .models import (
+    Ingredient,
+    IngredientAlias,
+    MissingStaple,
+    PantryItem,
+    Recipe,
+    _find_known_ingredient,
+    close_ingredient_match,
+    normalise,
+    resolve_ingredient,
+    singular_candidates,
+)
 from .services import makeable_recipes
 
 
-def page_context(user):
+def staples_for(user):
+    """SR-3.4: every staple, each annotated with whether this user has it."""
+    missing = MissingStaple.objects.filter(user=user, ingredient=OuterRef("pk"))
+    return list(
+        Ingredient.objects.filter(is_staple=True)
+        .annotate(has_it=~Exists(missing))
+        .order_by("name")
+    )
+
+
+def page_context(user, request=None):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
+    staples = staples_for(user)
+    has_recipes = Recipe.ingredients.through.objects.filter(ingredient_id=OuterRef("ingredient_id"))
+    # SR-4.7: "Did you mean...?" prompts saved by add_ingredient, shown once.
+    session = getattr(request, "session", None)
+    suggestions = (
+        session.pop("ingredient_suggestions")
+        if session is not None and "ingredient_suggestions" in session
+        else []
+    )
     return {
-        "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
+        "pantry": (
+            PantryItem.objects.filter(user=user)
+            .select_related("ingredient")
+            .annotate(used_in_recipes=Exists(has_recipes))
+            .order_by("ingredient__name")
+        ),
         "recipes": makeable_recipes(user=user),
+        "staples": staples,
+        # Recipe cards grey out only the staples this user actually has.
+        "available_staple_ids": {s.pk for s in staples if s.has_it},
+        "ingredient_suggestions": suggestions,
     }
 
 
 def after_change(request):
-    """SR-2.5: what add/remove return once the pantry has changed.
+    """SR-2.5: what add/remove/swap return once the pantry has changed.
 
     HTMX requests get just the fridge list and suggestions, which HTMX swaps
     into the page. Normal form posts are redirected back to the home page
     (Post/Redirect/Get), which recalculates everything.
     """
     if request.headers.get("HX-Request"):
-        return render(request, "pantry/_fridge_and_suggestions.html", page_context(request.user))
+        return render(request, "pantry/_fridge_and_suggestions.html", page_context(request.user, request=request))
     return redirect("home")
 
 
 def signup(request):
     if request.method == "POST":
-        form = UserCreationForm(request.POST)
+        form = SignUpForm(request.POST)
         if form.is_valid():
             user = form.save()
             login(request, user)
             return redirect("home")
     else:
-        form = UserCreationForm()
+        form = SignUpForm()
     return render(request, "registration/signup.html", {"form": form})
+
+
+@login_required
+def account(request):
+    """KUR-05 / SCRUM-78: account details, change password and delete account."""
+    return render(request, "pantry/account.html")
+
+
+@login_required
+def delete_account(request):
+    """KUR-05 / SCRUM-78: delete the user and all their data (GDPR right to erasure).
+
+    PantryItem and MissingStaple rows go with the user (on_delete=CASCADE).
+    Ingredients that only this user ever typed (not curated, not a staple,
+    not in a recipe or alias, not in anyone else's pantry) are deleted too.
+    """
+    if request.method == "POST":
+        form = DeleteAccountForm(request.user, request.POST)
+        if form.is_valid():
+            user = request.user
+            typed_ids = list(PantryItem.objects.filter(user=user).values_list("ingredient_id", flat=True))
+            with transaction.atomic():
+                logout(request)
+                user.delete()
+                Ingredient.objects.filter(
+                    pk__in=typed_ids,
+                    is_curated=False,
+                    is_staple=False,
+                    recipes__isnull=True,
+                    aliases__isnull=True,
+                    pantryitem__isnull=True,
+                    missingstaple__isnull=True,
+                ).delete()
+            return redirect("account_deleted")
+    else:
+        form = DeleteAccountForm(request.user)
+    return render(request, "pantry/account_delete.html", {"form": form})
+
+
+def account_deleted(request):
+    return render(request, "pantry/account_deleted.html")
 
 
 @login_required
 @never_cache  # SR-2.5: the back button must not show out-of-date suggestions
 def home(request):
-    return render(request, "pantry/home.html", page_context(request.user))
+    return render(request, "pantry/home.html", page_context(request.user, request=request))
 
 
 @login_required
@@ -67,13 +148,55 @@ def add_ingredient(request):
         messages.error(request, "Please enter at least one ingredient.")
         return after_change(request)
 
+    # Each added item gets one line of feedback: "Added ..." (SCRUM-63),
+    # a "Did you mean ...?" prompt, or a "no recipes use it yet" note (SR-4.7).
+    added = []
+    suggestions = []
+    seen_suggestion_ids = set()
+
     for name in names:
-        ingredient = resolve_ingredient(name)  # SCRUM-61: e.g. zucchini -> courgette
+        existing = _find_known_ingredient(singular_candidates(name))
+        if existing is None:
+            suggestion = close_ingredient_match(name)
+            ingredient, _ = Ingredient.objects.get_or_create(name=name)
+            used_in_recipes = False
+        else:
+            ingredient = existing
+            used_in_recipes = ingredient.recipes.exists()
+            if not used_in_recipes and not ingredient.is_staple and not ingredient.aliases.exists():
+                suggestion = close_ingredient_match(name, only_known_in_recipes=True)
+            else:
+                suggestion = None
+
         try:
             with transaction.atomic():
-                PantryItem.objects.create(user=request.user, ingredient=ingredient)
+                item = PantryItem.objects.create(user=request.user, ingredient=ingredient)
         except IntegrityError:  # SCRUM-50: unique_user_ingredient
             messages.info(request, f"{ingredient.name.capitalize()} is already in your list")
+            if suggestion:
+                existing_item = PantryItem.objects.filter(user=request.user, ingredient=ingredient).first()
+                if existing_item and existing_item.pk not in seen_suggestion_ids:
+                    seen_suggestion_ids.add(existing_item.pk)
+                    suggestions.append({"item_id": existing_item.pk, "typed": name, "suggestion": suggestion})
+            continue
+
+        if suggestion and item.pk not in seen_suggestion_ids:
+            seen_suggestion_ids.add(item.pk)
+            suggestions.append({"item_id": item.pk, "typed": name, "suggestion": suggestion})
+        elif not used_in_recipes and not ingredient.is_staple:
+            messages.info(
+                request,
+                f"Added '{ingredient.name}'. No recipes use it yet, so it won't unlock any recipes for now.",
+            )
+        else:
+            # Report the stored name, so "zucchini" says "Added courgette".
+            added.append(ingredient.name)
+
+    if added:
+        # SR-4.2 / SR-4.4: confirm what was added.
+        messages.success(request, f"Added {', '.join(added)}")
+    if suggestions:
+        request.session["ingredient_suggestions"] = suggestions
     return after_change(request)
 
 
@@ -130,6 +253,63 @@ def set_use_by(request, pk):
 
 
 @login_required
+@require_POST
+def swap_ingredient(request, pk):
+    """SR-4.7: one-click replacement of a typo/unknown pantry item with a suggestion."""
+    item = PantryItem.objects.select_related("ingredient").filter(pk=pk, user=request.user).first()
+    replacement = normalise(request.POST.get("replacement", ""))
+    if item and replacement:
+        old_ingredient = item.ingredient
+        old_name = old_ingredient.name
+        target = resolve_ingredient(replacement)
+        with transaction.atomic():
+            if PantryItem.objects.filter(user=request.user, ingredient=target).exclude(pk=item.pk).exists():
+                item.delete()
+                messages.info(request, f"Removed '{old_name}' ({target.name} is already in your list).")
+            elif old_ingredient.pk != target.pk:
+                item.ingredient = target
+                item.save(update_fields=["ingredient"])
+                messages.success(request, f"Replaced '{old_name}' with '{target.name}'.")
+
+            if (
+                old_ingredient.pk != target.pk
+                and not old_ingredient.is_staple
+                and not old_ingredient.recipes.exists()
+                and not old_ingredient.aliases.exists()
+                and not PantryItem.objects.filter(ingredient=old_ingredient).exists()
+            ):
+                old_ingredient.delete()
+    return after_change(request)
+
+
+@login_required
+@require_POST
+def update_staples(request):
+    """SR-3.4: save which staples ("Kitchen basics") this user has.
+
+    The form sends the ids of the ticked staples; every other staple is
+    recorded as missing. Ids that aren't staples are ignored.
+    """
+    ticked = set()
+    for value in request.POST.getlist("staples"):
+        try:
+            ticked.add(int(value))
+        except ValueError:
+            continue
+    staple_ids = set(Ingredient.objects.filter(is_staple=True).values_list("pk", flat=True))
+    missing = staple_ids - ticked
+    with transaction.atomic():
+        MissingStaple.objects.filter(user=request.user).exclude(ingredient_id__in=missing).delete()
+        already = set(
+            MissingStaple.objects.filter(user=request.user).values_list("ingredient_id", flat=True)
+        )
+        MissingStaple.objects.bulk_create(
+            MissingStaple(user=request.user, ingredient_id=pk) for pk in missing - already
+        )
+    return after_change(request)
+
+
+@login_required
 @require_GET
 def search_ingredients(request):
     # SCRUM-60: autocomplete for the add box, once 2+ characters are typed.
@@ -138,9 +318,16 @@ def search_ingredients(request):
         return JsonResponse({"results": []})
 
     # SCRUM-61: aliases are suggested too, so "zuc" offers "zucchini".
+    # SCRUM-77: only curated ingredients (or those used in a recipe / alias) are offered.
     # Names starting with the text come first, then names containing it.
     limit = 10
-    names = Ingredient.objects.values_list("name", flat=True)
+    names = (
+        Ingredient.objects.filter(
+            Q(is_curated=True) | Q(recipes__isnull=False) | Q(aliases__isnull=False)
+        )
+        .distinct()
+        .values_list("name", flat=True)
+    )
     aliases = IngredientAlias.objects.values_list("alias", flat=True)
     starts = sorted(
         set(names.filter(name__istartswith=q).order_by("name")[:limit])

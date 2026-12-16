@@ -1,6 +1,6 @@
 from django.db.models import Count, F, OuterRef, Q, Subquery
 
-from .models import PantryItem, Recipe
+from .models import PantryItem, Recipe, available_staples
 
 
 def makeable_recipes(user=None):
@@ -20,6 +20,10 @@ def makeable_recipes(user=None):
     SCRUM-86: sort by the earliest use-by date among each recipe's pantry
     ingredients (no date last), then by name.
 
+    SR-3.4: a staple the user has unticked in "Kitchen basics" (MissingStaple)
+    is no longer assumed, so it must be in the pantry like any other
+    ingredient. Both lookups are subqueries, so the query count is unchanged.
+
     Returns an empty list if nothing matches.
     """
     items = PantryItem.objects.filter(user=user) if user is not None else PantryItem.objects.all()
@@ -28,12 +32,13 @@ def makeable_recipes(user=None):
         ingredient__recipes=OuterRef("pk"),
         use_by__isnull=False,
     ).order_by("use_by", "ingredient__name")
+    staples = available_staples(user).values("pk")
     return list(
         Recipe.objects.annotate(
             needed=Count("ingredients", distinct=True),
             matched=Count(
                 "ingredients",
-                filter=Q(ingredients__in=have) | Q(ingredients__is_staple=True),
+                filter=Q(ingredients__in=have) | Q(ingredients__in=staples),
                 distinct=True,
             ),
             earliest_use_by=Subquery(dated_items.values("use_by")[:1]),
