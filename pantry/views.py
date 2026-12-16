@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.http import JsonResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.views.decorators.cache import never_cache
@@ -50,6 +50,12 @@ def page_context(user, request=None):
         if session is not None and "ingredient_suggestions" in session
         else []
     )
+    # SCRUM-93: one-time "Cooked X — removed Y. [Undo]" banner.
+    undo_cooked_banner = (
+        session.pop("undo_cooked_banner")
+        if session is not None and "undo_cooked_banner" in session
+        else None
+    )
     return {
         "pantry": (
             PantryItem.objects.filter(user=user)
@@ -62,6 +68,7 @@ def page_context(user, request=None):
         # Recipe cards grey out only the staples this user actually has.
         "available_staple_ids": {s.pk for s in staples if s.has_it},
         "ingredient_suggestions": suggestions,
+        "undo_cooked_banner": undo_cooked_banner,
     }
 
 
@@ -306,6 +313,95 @@ def update_staples(request):
         MissingStaple.objects.bulk_create(
             MissingStaple(user=request.user, ingredient_id=pk) for pk in missing - already
         )
+    return after_change(request)
+
+
+@login_required
+@require_GET
+def confirm_cooked(request, pk):
+    """Show the non-staple ingredients in the user's pantry to remove after cooking."""
+    recipe = get_object_or_404(Recipe, pk=pk)
+    if request.GET.get("cancel") and request.headers.get("HX-Request"):
+        return render(request, "pantry/_cooked_trigger.html", {"recipe": recipe})
+
+    pantry_ingredient_ids = PantryItem.objects.filter(user=request.user).values("ingredient_id")
+    removable_ingredients = recipe.ingredients.filter(
+        is_staple=False,
+        pk__in=pantry_ingredient_ids,
+    ).order_by("name")
+    context = {
+        "recipe": recipe,
+        "removable_ingredients": removable_ingredients,
+    }
+    if request.headers.get("HX-Request"):
+        return render(request, "pantry/_cooked_confirm.html", context)
+    return render(request, "pantry/cooked_confirm.html", context)
+
+
+@login_required
+@require_POST
+def cooked_recipe(request, pk):
+    """KUR-01 / KUR-03: batch-remove ticked non-staple ingredients after cooking."""
+    recipe = get_object_or_404(Recipe, pk=pk)
+    ingredient_ids = []
+    for raw in request.POST.getlist("ingredients"):
+        try:
+            ingredient_ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+
+    if ingredient_ids:
+        with transaction.atomic():
+            removed = list(
+                PantryItem.objects.filter(
+                    user=request.user,
+                    ingredient__is_staple=False,
+                    ingredient__recipes=recipe,
+                    ingredient_id__in=ingredient_ids,
+                )
+                .order_by("ingredient__name")
+                .values_list("pk", "ingredient_id", "ingredient__name")
+            )
+            if removed:
+                PantryItem.objects.filter(
+                    user=request.user,
+                    pk__in=[item_pk for item_pk, _, _ in removed],
+                ).delete()
+                snapshot = {
+                    "recipe_name": recipe.name,
+                    "ingredient_ids": [ing_id for _, ing_id, _ in removed],
+                    "names": [name for _, _, name in removed],
+                }
+                request.session["undo_cooked"] = snapshot
+                request.session["undo_cooked_banner"] = snapshot
+    return after_change(request)
+
+
+@login_required
+@require_POST
+def undo_cooked(request):
+    """Restore ingredients removed by the user's most recent 'I cooked this' action."""
+    snapshot = request.session.pop("undo_cooked", None)
+    request.session.pop("undo_cooked_banner", None)
+    if snapshot:
+        ingredient_ids = snapshot.get("ingredient_ids", [])
+        valid_ids = set(Ingredient.objects.filter(pk__in=ingredient_ids).values_list("pk", flat=True))
+        if valid_ids:
+            with transaction.atomic():
+                existing_ids = set(
+                    PantryItem.objects.filter(user=request.user, ingredient_id__in=valid_ids).values_list(
+                        "ingredient_id", flat=True
+                    )
+                )
+                to_create = [
+                    PantryItem(user=request.user, ingredient_id=ing_id)
+                    for ing_id in valid_ids
+                    if ing_id not in existing_ids
+                ]
+                PantryItem.objects.bulk_create(to_create, ignore_conflicts=True)
+            names = ", ".join(snapshot.get("names", []))
+            if names:
+                messages.success(request, f"Restored {names}.")
     return after_change(request)
 
 
