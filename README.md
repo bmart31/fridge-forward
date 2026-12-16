@@ -40,6 +40,7 @@ The app is built against these requirements. Every change should keep them worki
 | KUR-03 | Only recipes that can be made with the ingredients they have are offered. If none match, none are offered. | `makeable_recipes()` returns a recipe only if **every** one of its ingredients is in the pantry | `MatchingTests` (`test_sr_2_2_*`, `test_sr_3_1_*`) |
 | KUR-04 | Ingredients can be added quickly and easily, with no instructions or training. | One autofocused text box, comma-separated entry, autocomplete from known ingredients, case and whitespace ignored | `test_add_comma_separated_and_normalised` |
 | KUR-05 | The user shall have a private account so their ingredients are saved between visits and cannot be seen by other users. | Django auth: sign up (with email), log in/out, password reset and change, delete account and all data. `PantryItem` and `MissingStaple` belong to a user. Privacy note on the sign-up page | `AuthTests`, `UserPantryTests`, `AccountTests` (`test_kur_05_*`) |
+| KUR-06 | The user shall be able to state dietary requirements and allergies, and shall never be offered a recipe that conflicts with them. | Ingredients are tagged with a diet `source` and the 14 UK allergens. Users set diets and allergies on **My preferences** (`UserPreferences`). `makeable_recipes()` leaves out any recipe with a conflicting or untagged ingredient. Cards show allergen badges, with an "always check labels" disclaimer | `DietAndAllergenDataTests`, `PreferencesPageTests`, `DietAndAllergenMatchingTests` (`test_sr_6_*`) |
 
 ---
 
@@ -213,6 +214,7 @@ fridge-forward/
 | `/remove/<id>/` | POST | `remove_ingredient` | Removes a pantry item, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
 | `/staples/` | POST | `update_staples` | Saves which "Kitchen basics" (staples) the user has, then redirects to `/` (HTMX requests get the updated list and suggestions instead) |
 | `/signup/` | GET/POST | `signup` | Create an account (username, email, password). Shows what data is stored |
+| `/preferences/` | GET/POST | `preferences` | "My preferences": tick the diets and allergies to avoid, then redirects to `/` (KUR-06) |
 | `/account/` | GET | `account` | Account details, with links to change password and delete the account |
 | `/account/delete/` | GET/POST | `delete_account` | Asks for the password, then deletes the user and all their data (KUR-05) |
 | `/account/deleted/` | GET | `account_deleted` | Confirms the account is gone |
@@ -280,7 +282,15 @@ A recipe is offered **only** if every ingredient it needs is in the pantry. Reci
 
 **Staples (SR-3.1, SR-3.3, SR-3.4).** Ingredients marked `is_staple` in the admin (salt, pepper, oil, water by default) count as available without being in the pantry. Each user can untick any staple they've run out of in the **Kitchen basics** section of the home page. This is stored as a `MissingStaple` row, and from then on that staple must be in their pantry like any other ingredient. New users have no `MissingStaple` rows, so every staple starts ticked. Both checks are subqueries, so matching is still at most 2 queries. Extra ingredients in the pantry don't matter. Results are sorted by name.
 
-Only the matching recipes are fetched, and their ingredients are loaded with one `prefetch_related` query. `makeable_recipes()` therefore takes **at most 2 queries** and the home page **4 queries**, however many recipes there are. `PerformanceTests` checks this with `assertNumQueries`.
+Only the matching recipes are fetched, and their ingredients are loaded with one `prefetch_related` query. `makeable_recipes()` therefore takes **at most 2 queries** and the home page **7 queries** (session, user, kitchen basics, pantry, recipes, their ingredients, preferences summary), however many recipes there are. `PerformanceTests` checks this with `assertNumQueries`.
+
+### Diets and allergies (KUR-06)
+
+- **Data (SR-6.1).** `Allergen` holds the 14 UK major allergens (FSA list), seeded by migration `0014`. Each `Ingredient` has a `source` (`plant`, `animal` for milk/egg/honey, `fish`, `meat`) and an `allergens` many-to-many. Both are editable in the admin. A blank `source` means "not checked yet". Recipes are never tagged by hand: `Recipe.allergens()` and `Recipe.suitable_diets()` derive them from the ingredients.
+- **Diets** are defined once in `DIETS` (`models.py`): vegetarian rules out `meat`/`fish`, vegan also rules out `animal`, gluten-free rules out the `gluten` allergen and dairy-free rules out `milk`.
+- **Preferences (SR-6.2).** `UserPreferences` (one per user) stores the diets and allergens. It's set on **My preferences** (header link), a plain form that works without JavaScript. The home page shows e.g. *"Showing vegetarian, nut-free recipes (change)"*. Preferences are deleted along with the account.
+- **Matching (SR-6.3).** `conflicting_ingredients(user)` in `services.py` builds a subquery of every ingredient the user must avoid. Once a user has set any preference, this includes **untagged** ingredients, so a newly added ingredient is never assumed safe. Recipes using any of them are excluded. The user's preferences are read inside the SQL, so `makeable_recipes()` is still **2 queries**. The prefetched ingredients carry their allergen codes (a `GROUP_CONCAT` subquery), so rendering the badges adds no queries either.
+- Cards show **allergen badges**, and the suggestions end with a disclaimer to always check labels.
 
 ### Recipe cards (SR-2.4)
 
@@ -329,7 +339,7 @@ python manage.py loaddata recipes
 Loading it twice is safe: it updates existing entries rather than duplicating them. The file has two kinds of entry:
 
 ```json
-{ "model": "pantry.ingredient", "fields": { "name": "egg" } },
+{ "model": "pantry.ingredient", "fields": { "name": "egg", "source": "animal", "allergens": [["eggs"]] } },
 { "model": "pantry.recipe", "pk": 8, "fields": {
     "name": "Boiled egg",
     "instructions": "Lower the egg into boiling water...",
@@ -339,6 +349,7 @@ Loading it twice is safe: it updates existing entries rather than duplicating th
 To add a recipe:
 - Give it the next unused `pk`. Recipes are matched by `pk`, so reusing one overwrites that recipe.
 - List ingredients by name, each wrapped in its own brackets: `[["egg"], ["milk"]]`. Every ingredient must also have its own `pantry.ingredient` entry in the file, or loading fails.
+- **Tag every ingredient** (KUR-06): `source` is one of `plant`, `animal`, `fish`, `meat`, and `allergens` lists allergen codes (`celery`, `gluten`, `crustaceans`, `eggs`, `fish`, `lupin`, `milk`, `molluscs`, `mustard`, `nuts`, `peanuts`, `sesame`, `soya`, `sulphites`), e.g. `[["gluten"], ["milk"]]`. `test_sr_6_1_every_fixture_ingredient_is_tagged` fails if you forget. Untagged ingredients are hidden from anyone with preferences set.
 - Use **simple, singular, lowercase** names (`egg`, `tomato`, `onion`, not `2 large eggs`). Matching is exact, so reuse names already in the file wherever you can.
 
 Run `python manage.py test` afterwards. `RecipeFixtureTests` checks that every recipe has a name, at least one ingredient and a method.
@@ -398,6 +409,8 @@ These are known gaps, not bugs. They are good first tasks for someone new to the
 - [ ] **Password reset emails only go to the console.** *Next step: configure an SMTP backend and a real `DEFAULT_FROM_EMAIL` before deploying.*
 - [ ] **Exact-name matching.** `egg` vs `eggs` and `tomato` vs `tomatoes` count as different ingredients. *Next step: an alias or plural table, or always choosing from the known list.*
 - [ ] **Staples count like any other ingredient.** If you didn't add `salt`, Scrambled eggs won't appear. *Next step: an "always have" flag for pantry staples.*
+- [x] ~~**No dietary filtering.**~~ Users can set diets and allergies, and conflicting recipes are never shown (KUR-06, SCRUM-79).
+- [ ] **Allergen tags are per ingredient, not per product.** Brands differ (some bread contains milk, some pesto has no nuts), so tags are a conservative guide and the app tells users to check labels.
 - [ ] **No quantities.** "Have eggs" is all-or-nothing.
 - [x] ~~**Only 7 recipes.**~~ There are now 39 in `pantry/fixtures/recipes.json` (SCRUM-52).
 

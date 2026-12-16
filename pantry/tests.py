@@ -1,19 +1,31 @@
+import json
 import re
 import time
 from datetime import date, timedelta
 from io import StringIO
+from pathlib import Path
 
 from django.contrib import messages
 from django.core import mail
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
 from django.core.management import call_command
+from django.db.models import Q
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, IngredientAlias, MissingStaple, PantryItem, Recipe, resolve_ingredient
+from .models import (
+    Allergen,
+    Ingredient,
+    IngredientAlias,
+    MissingStaple,
+    PantryItem,
+    Recipe,
+    UserPreferences,
+    resolve_ingredient,
+)
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -1032,7 +1044,8 @@ class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
     # session + user + kitchen basics (SR-3.4) + pantry list + matching recipes + their ingredients
-    HOME_QUERIES = 6
+    # + preferences summary (SR-6.2)
+    HOME_QUERIES = 7
 
     def setUp(self):
         self.user = User.objects.create_user(username="perf", password="strong-password-123")
@@ -1893,3 +1906,259 @@ class CookedEndToEndAndEdgeCaseTests(TestCase):
     def test_cooked_recipe_returns_404_for_missing_recipe(self):
         resp = self.client.post(reverse("cooked_recipe", args=[99999]), {"ingredients": [self.bread.pk]})
         self.assertEqual(resp.status_code, 404)
+
+
+def tag(name, source, *allergen_codes):
+    """SR-6: get or create an ingredient with the given diet source and allergens."""
+    ingredient, _ = Ingredient.objects.get_or_create(name=name)
+    ingredient.source = source
+    ingredient.save()
+    ingredient.allergens.set(Allergen.objects.filter(code__in=allergen_codes))
+    return ingredient
+
+
+def set_preferences(user, allergens=(), **diets):
+    prefs, _ = UserPreferences.objects.get_or_create(user=user)
+    for key, value in diets.items():
+        setattr(prefs, key, value)
+    prefs.save()
+    prefs.allergens.set(Allergen.objects.filter(code__in=allergens))
+    return prefs
+
+
+class DietAndAllergenDataTests(TestCase):
+    """SCRUM-82 / SR-6.1: ingredients carry diet and allergen tags; recipes derive theirs."""
+
+    def setUp(self):
+        call_command("loaddata", "recipes", verbosity=0)
+
+    def test_sr_6_1_fourteen_uk_allergens_are_seeded(self):
+        self.assertEqual(
+            set(Allergen.objects.values_list("code", flat=True)),
+            {
+                "celery", "gluten", "crustaceans", "eggs", "fish", "lupin", "milk",
+                "molluscs", "mustard", "nuts", "peanuts", "sesame", "soya", "sulphites",
+            },
+        )
+
+    def test_sr_6_1_every_fixture_ingredient_is_tagged(self):
+        fixture = Path(__file__).resolve().parent / "fixtures" / "recipes.json"
+        data = json.loads(fixture.read_text())
+        names = [o["fields"]["name"] for o in data if o["model"] == "pantry.ingredient"]
+        self.assertTrue(names)
+        untagged = list(Ingredient.objects.filter(name__in=names, source="").values_list("name", flat=True))
+        self.assertEqual(untagged, [], "Tag these ingredients in pantry/fixtures/recipes.json")
+
+    def test_sr_6_1_every_recipe_and_staple_ingredient_is_tagged(self):
+        untagged = (
+            Ingredient.objects.filter(source="")
+            .filter(Q(recipes__isnull=False) | Q(is_staple=True))
+            .distinct()
+            .values_list("name", flat=True)
+        )
+        self.assertEqual(list(untagged), [])
+
+    def test_sr_6_1_cheese_toast_reports_gluten_and_milk(self):
+        toast = Recipe.objects.get(name="Cheese toast")
+        self.assertEqual(toast.allergen_codes(), {"gluten", "milk"})
+        self.assertEqual(toast.allergens(), ["Gluten", "Milk"])
+
+    def test_sr_6_1_recipe_diets_derived_from_ingredients(self):
+        self.assertEqual(Recipe.objects.get(name="Cheese toast").suitable_diets(), ["vegetarian"])
+        self.assertEqual(
+            Recipe.objects.get(name="Hummus").suitable_diets(),
+            ["vegetarian", "vegan", "gluten_free", "dairy_free"],
+        )
+        self.assertEqual(Recipe.objects.get(name="Roast chicken").suitable_diets(), ["gluten_free", "dairy_free"])
+        self.assertNotIn("vegetarian", Recipe.objects.get(name="Tuna pasta").suitable_diets())
+
+    def test_sr_6_1_untagged_ingredient_means_no_diet_is_claimed(self):
+        recipe = make_recipe("Mystery stew", "mystery meat")
+        self.assertEqual(recipe.suitable_diets(), [])
+
+    def test_sr_6_1_admin_shows_ingredient_tags(self):
+        admin = User.objects.create_superuser(username="admin", password="strong-password-123", email="a@example.com")
+        self.client.force_login(admin)
+        resp = self.client.get(reverse("admin:pantry_ingredient_changelist") + "?q=cheese")
+        self.assertContains(resp, "Allergens")
+        self.assertContains(resp, "Milk")
+        resp = self.client.get(reverse("admin:pantry_recipe_change", args=[Recipe.objects.get(name="Cheese toast").pk]))
+        self.assertContains(resp, "Gluten, Milk")
+
+
+class PreferencesPageTests(TestCase):
+    """SCRUM-83 / SR-6.2: a "My preferences" page to set diets and allergies."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="prefs", password="strong-password-123")
+        self.client.force_login(self.user)
+        self.url = reverse("preferences")
+
+    def test_sr_6_2_requires_login(self):
+        self.client.logout()
+        resp = self.client.get(self.url)
+        self.assertRedirects(resp, f"{reverse('login')}?next={self.url}")
+
+    def test_sr_6_2_linked_from_header(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, f'href="{self.url}"')
+
+    def test_sr_6_2_page_lists_diets_and_allergens_with_labels(self):
+        resp = self.client.get(self.url)
+        for label in ["Vegetarian", "Vegan", "Gluten-free", "Dairy-free", "Peanuts", "Tree nuts", "Sesame"]:
+            self.assertContains(resp, label)
+        html = resp.content.decode()
+        checkboxes = re.findall(r'<input type="checkbox"[^>]*id="([^"]+)"', html)
+        self.assertEqual(len(checkboxes), 4 + 14)
+        for box_id in checkboxes:
+            self.assertIn(f'<label for="{box_id}">', html)
+        self.assertContains(resp, "Always check the labels")
+
+    def test_sr_6_2_works_without_javascript(self):
+        resp = self.client.get(self.url)
+        self.assertContains(resp, f'<form method="post" action="{self.url}" class="preferences-form">')
+        self.assertContains(resp, '<button type="submit"')
+        self.assertNotContains(resp, "hx-post")
+
+    def test_sr_6_2_saving_persists_across_logout_and_login(self):
+        peanuts = Allergen.objects.get(code="peanuts")
+        resp = self.client.post(self.url, {"vegetarian": "on", "allergens": [peanuts.pk]})
+        self.assertRedirects(resp, reverse("home"))
+        self.client.logout()
+        self.client.login(username="prefs", password="strong-password-123")
+        prefs = UserPreferences.objects.get(user=self.user)
+        self.assertTrue(prefs.vegetarian)
+        self.assertFalse(prefs.vegan)
+        self.assertEqual(list(prefs.allergens.all()), [peanuts])
+        resp = self.client.get(self.url)
+        self.assertTrue(resp.context["form"]["vegetarian"].value())
+
+    def test_sr_6_2_unticking_clears_preferences(self):
+        set_preferences(self.user, allergens=["milk"], vegan=True)
+        self.client.post(self.url, {})
+        prefs = UserPreferences.objects.get(user=self.user)
+        self.assertFalse(prefs.vegan)
+        self.assertEqual(prefs.allergens.count(), 0)
+
+    def test_sr_6_2_home_shows_summary_with_change_link(self):
+        resp = self.client.get(reverse("home"))
+        self.assertNotContains(resp, "preferences-summary")
+        set_preferences(self.user, allergens=["nuts"], vegetarian=True)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(
+            resp,
+            f'Showing vegetarian, nut-free recipes (<a href="{self.url}">change</a>)',
+        )
+
+    def test_sr_6_2_summary_does_not_repeat_diet_and_matching_allergen(self):
+        set_preferences(self.user, allergens=["gluten", "peanuts"], gluten_free=True)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, "Showing gluten-free, peanut-free recipes")
+
+    def test_sr_6_2_deleted_with_account(self):
+        set_preferences(self.user, vegan=True)
+        self.client.post(reverse("delete_account"), {"password": "strong-password-123"})
+        self.assertFalse(UserPreferences.objects.exists())
+
+
+class DietAndAllergenMatchingTests(TestCase):
+    """SCRUM-84 / SR-6.3: never offer a recipe that conflicts with the user's diet or allergies."""
+
+    def setUp(self):
+        call_command("loaddata", "recipes", verbosity=0)
+        self.user = User.objects.create_user(username="diet", password="strong-password-123")
+        self.client.force_login(self.user)
+        tag("bacon", "meat")
+        make_recipe("Bacon and egg", "bacon", "egg")
+        make_recipe("Bacon", "bacon")
+
+    def have(self, *names):
+        for name in names:
+            PantryItem.objects.get_or_create(user=self.user, ingredient=Ingredient.objects.get(name=name))
+
+    def names(self, user=None):
+        return {r.name for r in makeable_recipes(user=user or self.user)}
+
+    def test_sr_6_3_vegetarian_not_offered_bacon_but_still_offered_egg(self):
+        self.have("bacon", "egg")
+        self.assertIn("Bacon and egg", self.names())
+        set_preferences(self.user, vegetarian=True)
+        names = self.names()
+        self.assertNotIn("Bacon and egg", names)
+        self.assertNotIn("Bacon", names)
+        self.assertIn("Boiled egg", names)
+
+    def test_sr_6_3_peanut_allergy_hides_every_peanut_recipe(self):
+        self.have("bread", "peanut butter")
+        self.assertIn("Peanut butter toast", self.names())
+        set_preferences(self.user, allergens=["peanuts"])
+        peanut_recipes = set(
+            Recipe.objects.filter(ingredients__allergens__code="peanuts").values_list("name", flat=True)
+        )
+        self.assertTrue(peanut_recipes)
+        self.assertFalse(self.names() & peanut_recipes)
+
+    def test_sr_6_3_vegan_hides_egg_dairy_and_honey(self):
+        self.have("egg", "banana", "milk", "yoghurt", "honey", "apple", "orange")
+        set_preferences(self.user, vegan=True)
+        names = self.names()
+        for name in ["Boiled egg", "Banana smoothie", "Yoghurt with honey"]:
+            self.assertNotIn(name, names)
+        self.assertIn("Fruit salad", names)
+
+    def test_sr_6_3_gluten_free_and_dairy_free(self):
+        # salt too: loading the fixture clears its is_staple flag.
+        self.have("bread", "cheese", "butter", "potato", "olive oil", "salt")
+        set_preferences(self.user, gluten_free=True)
+        names = self.names()
+        self.assertNotIn("Cheese toast", names)
+        self.assertIn("Jacket potato with cheese", names)
+        set_preferences(self.user, dairy_free=True)
+        names = self.names()
+        self.assertNotIn("Jacket potato with cheese", names)
+        self.assertIn("Roast potatoes", names)
+
+    def test_sr_6_3_untagged_ingredients_hidden_once_preferences_set(self):
+        make_recipe("Mystery stew", "mystery meat")
+        self.have("mystery meat")
+        self.assertIn("Mystery stew", self.names())
+        set_preferences(self.user, allergens=["sesame"])
+        self.assertNotIn("Mystery stew", self.names())
+
+    def test_sr_6_3_preferences_are_per_user(self):
+        other = User.objects.create_user(username="other", password="strong-password-123")
+        for user in (self.user, other):
+            PantryItem.objects.create(user=user, ingredient=Ingredient.objects.get(name="bacon"))
+        set_preferences(other, vegetarian=True)
+        self.assertIn("Bacon", self.names())
+        self.assertNotIn("Bacon", self.names(user=other))
+
+    def test_sr_6_3_no_preferences_changes_nothing(self):
+        self.have("bacon", "egg", "bread", "cheese")
+        before = self.names()
+        set_preferences(self.user)
+        self.assertEqual(self.names(), before)
+
+    def test_sr_6_3_query_count_stays_at_two_with_preferences(self):
+        self.have("bread", "cheese", "egg")
+        set_preferences(self.user, allergens=["peanuts", "sesame"], vegetarian=True, dairy_free=True)
+        create_dummy_recipes(200, user=self.user)
+        with self.assertNumQueries(2):
+            recipes = makeable_recipes(user=self.user)
+            for recipe in recipes:
+                recipe.allergens()
+                recipe.suitable_diets()
+
+    def test_sr_6_3_card_shows_allergen_badges_and_disclaimer(self):
+        self.have("bread", "cheese")
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<span class="allergen-badge">Gluten</span>', html=True)
+        self.assertContains(resp, '<span class="allergen-badge">Milk</span>', html=True)
+        self.assertContains(resp, "Always check the labels on your ingredients.")
+
+    def test_sr_6_3_htmx_update_respects_preferences(self):
+        set_preferences(self.user, vegetarian=True)
+        resp = self.client.post(reverse("add_ingredient"), {"names": "bacon, egg"}, HTTP_HX_REQUEST="true")
+        names = {r.name for r in resp.context["recipes"]}
+        self.assertNotIn("Bacon", names)
+        self.assertIn("Boiled egg", names)

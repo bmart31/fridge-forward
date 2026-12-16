@@ -3,6 +3,7 @@ import re
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 
@@ -23,6 +24,98 @@ def singular_candidates(cleaned):
     return candidates
 
 
+class GroupConcat(models.Aggregate):
+    """SR-6: comma-joined values, so allergen codes come back in the same query.
+
+    GROUP_CONCAT on SQLite and MySQL, STRING_AGG on PostgreSQL.
+    """
+    function = "GROUP_CONCAT"
+    template = "%(function)s(%(distinct)s%(expressions)s)"
+    allow_distinct = True
+    output_field = models.CharField()
+
+    def as_postgresql(self, compiler, connection, **extra_context):
+        return super().as_sql(
+            compiler,
+            connection,
+            function="STRING_AGG",
+            template="%(function)s(%(distinct)s%(expressions)s::text, ',')",
+            **extra_context,
+        )
+
+
+def split_codes(joined):
+    return {code for code in (joined or "").split(",") if code}
+
+
+# SR-6.1: the 14 major allergens on the UK Food Standards Agency list, as
+# (code, badge name, "...-free" label). Seeded into Allergen by migration 0014.
+UK_ALLERGENS = [
+    ("celery", "Celery", "celery-free"),
+    ("gluten", "Gluten", "gluten-free"),
+    ("crustaceans", "Crustaceans", "crustacean-free"),
+    ("eggs", "Eggs", "egg-free"),
+    ("fish", "Fish", "fish-free"),
+    ("lupin", "Lupin", "lupin-free"),
+    ("milk", "Milk", "milk-free"),
+    ("molluscs", "Molluscs", "mollusc-free"),
+    ("mustard", "Mustard", "mustard-free"),
+    ("nuts", "Tree nuts", "nut-free"),
+    ("peanuts", "Peanuts", "peanut-free"),
+    ("sesame", "Sesame", "sesame-free"),
+    ("soya", "Soya", "soya-free"),
+    ("sulphites", "Sulphites", "sulphite-free"),
+]
+ALLERGEN_NAMES = {code: name for code, name, _ in UK_ALLERGENS}
+ALLERGEN_FREE_LABELS = {code: free for code, _, free in UK_ALLERGENS}
+ALLERGEN_ORDER = {code: i for i, (code, _, _) in enumerate(UK_ALLERGENS)}
+
+
+class AllergenManager(models.Manager):
+    def get_by_natural_key(self, code):
+        return self.get(code=code)
+
+
+class Allergen(models.Model):
+    """SR-6.1: one of the 14 UK major allergens."""
+    code = models.SlugField(max_length=20, unique=True)
+    name = models.CharField(max_length=50)
+
+    objects = AllergenManager()
+
+    class Meta:
+        ordering = ["name"]
+
+    def natural_key(self):
+        # Lets fixtures tag ingredients by code, e.g. "allergens": [["milk"]].
+        return (self.code,)
+
+    def __str__(self):
+        return self.name
+
+
+# SR-6.1: where an ingredient comes from, which decides the diets it suits.
+SOURCE_PLANT = "plant"
+SOURCE_ANIMAL = "animal"  # from an animal but no slaughter: milk, egg, honey
+SOURCE_FISH = "fish"
+SOURCE_MEAT = "meat"
+SOURCE_CHOICES = [
+    (SOURCE_PLANT, "Plant (vegan)"),
+    (SOURCE_ANIMAL, "Animal product (vegetarian, not vegan)"),
+    (SOURCE_FISH, "Fish or seafood"),
+    (SOURCE_MEAT, "Meat"),
+]
+
+# SR-6: each diet a user can choose, and the ingredients it rules out. The
+# keys are also the BooleanField names on UserPreferences.
+DIETS = {
+    "vegetarian": {"label": "Vegetarian", "sources": [SOURCE_MEAT, SOURCE_FISH], "allergens": []},
+    "vegan": {"label": "Vegan", "sources": [SOURCE_MEAT, SOURCE_FISH, SOURCE_ANIMAL], "allergens": []},
+    "gluten_free": {"label": "Gluten-free", "sources": [], "allergens": ["gluten"]},
+    "dairy_free": {"label": "Dairy-free", "sources": [], "allergens": ["milk"]},
+}
+
+
 class IngredientManager(models.Manager):
     def get_by_natural_key(self, name):
         return self.get(name=normalise(name))
@@ -31,6 +124,10 @@ class IngredientManager(models.Manager):
 class Ingredient(models.Model):
     """An ingredient name. Shared by the pantry and recipes."""
     name = models.CharField(max_length=100, unique=True)
+    # SR-6.1: diet and allergen tags. Blank source means "not checked yet";
+    # SR-6.3 never offers such an ingredient to a user with preferences set.
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, default="")
+    allergens = models.ManyToManyField(Allergen, blank=True, related_name="ingredients")
     # SR-3.3: staples (salt, pepper, oil, water...) are assumed to be in every
     # kitchen, so recipe matching treats them as always available (SR-3.1).
     # Editable in the Django admin.
@@ -49,8 +146,32 @@ class Ingredient(models.Model):
         self.name = normalise(self.name)
         super().save(*args, **kwargs)
 
+    def allergen_code_set(self):
+        """SR-6.1: this ingredient's allergen codes.
+
+        Uses the `allergen_codes` annotation from makeable_recipes() when it
+        is there, so rendering recipe cards needs no extra queries.
+        """
+        joined = getattr(self, "allergen_codes", None)
+        if joined is not None:
+            return split_codes(joined)
+        return set(self.allergens.values_list("code", flat=True))
+
     def __str__(self):
         return self.name
+
+
+def with_allergen_codes(ingredients):
+    """SR-6.1: annotate an Ingredient queryset with its comma-joined allergen codes."""
+    codes = (
+        Ingredient.allergens.through.objects.filter(ingredient_id=models.OuterRef("pk"))
+        .values("ingredient_id")
+        .annotate(codes=GroupConcat("allergen__code"))
+        .values("codes")
+    )
+    return ingredients.annotate(
+        allergen_codes=Coalesce(models.Subquery(codes), models.Value(""), output_field=models.CharField())
+    )
 
 
 class IngredientAlias(models.Model):
@@ -219,5 +340,71 @@ class Recipe(models.Model):
             if s.strip()
         ]
 
+    def allergen_codes(self):
+        """SR-6.1: every allergen in any of this recipe's ingredients."""
+        codes = set()
+        for ingredient in self.ingredients.all():
+            codes |= ingredient.allergen_code_set()
+        return codes
+
+    def allergens(self):
+        """SR-6.3: allergen badge names, in FSA list order."""
+        codes = sorted(self.allergen_codes(), key=lambda c: (ALLERGEN_ORDER.get(c, len(ALLERGEN_ORDER)), c))
+        return [ALLERGEN_NAMES.get(code, code) for code in codes]
+
+    def suitable_diets(self):
+        """SR-6.1: the DIETS keys this recipe suits, derived from its ingredients.
+
+        A recipe with an untagged ingredient suits no diet, to be safe.
+        """
+        ingredients = list(self.ingredients.all())
+        if any(not i.source for i in ingredients):
+            return []
+        codes = self.allergen_codes()
+        sources = {i.source for i in ingredients}
+        return [
+            key
+            for key, diet in DIETS.items()
+            if not sources & set(diet["sources"]) and not codes & set(diet["allergens"])
+        ]
+
     def __str__(self):
         return self.name
+
+
+class UserPreferences(models.Model):
+    """SR-6.2: the diets a user follows and the allergens they avoid."""
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="preferences",
+    )
+    vegetarian = models.BooleanField(default=False)
+    vegan = models.BooleanField(default=False)
+    gluten_free = models.BooleanField("Gluten-free", default=False)
+    dairy_free = models.BooleanField("Dairy-free", default=False)
+    allergens = models.ManyToManyField(Allergen, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name_plural = "user preferences"
+
+    def __str__(self):
+        return f"Preferences for {self.user}"
+
+
+def preferences_summary(user):
+    """SR-6.2: e.g. "vegetarian, nut-free", or "" if nothing is set. One query."""
+    prefs = (
+        UserPreferences.objects.filter(user=user)
+        .annotate(allergen_codes=GroupConcat("allergens__code", distinct=True))
+        .first()
+    )
+    if prefs is None:
+        return ""
+    labels = [diet["label"].lower() for key, diet in DIETS.items() if getattr(prefs, key)]
+    codes = sorted(split_codes(prefs.allergen_codes), key=lambda c: ALLERGEN_ORDER.get(c, len(ALLERGEN_ORDER)))
+    for code in codes:
+        label = ALLERGEN_FREE_LABELS.get(code, f"{code}-free")
+        if label not in labels:
+            labels.append(label)
+    return ", ".join(labels)

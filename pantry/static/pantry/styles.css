@@ -397,7 +397,8 @@ input:not([type]) {
   align-content: start;
 }
 
-.kitchen-basics fieldset {
+.kitchen-basics fieldset,
+.preferences-form fieldset {
   border: 0;
   margin: 0;
   padding: 0;
@@ -406,13 +407,15 @@ input:not([type]) {
   gap: 0.25rem 1.25rem;
 }
 
-.kitchen-basics legend {
+.kitchen-basics legend,
+.preferences-form legend {
   padding: 0;
   margin-bottom: 0.5rem;
   color: var(--color-text-muted);
 }
 
-.kitchen-basics label {
+.kitchen-basics label,
+.preferences-form label {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
@@ -422,11 +425,56 @@ input:not([type]) {
   cursor: pointer;
 }
 
-.kitchen-basics input[type="checkbox"] {
+.kitchen-basics input[type="checkbox"],
+.preferences-form input[type="checkbox"] {
   width: 1.25rem;
   height: 1.25rem;
   margin: 0;
   accent-color: var(--color-accent);
+}
+
+/* Preferences page (SR-6.2) */
+.preferences-form fieldset + fieldset {
+  margin-top: 1.25rem;
+}
+
+.preferences-form legend {
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.preferences-form .btn {
+  margin-top: 1rem;
+}
+
+.preferences-summary {
+  margin: 0 0 1rem;
+  color: var(--color-text-muted);
+}
+
+/* Allergen badges and disclaimer (SR-6.3) */
+.allergen-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.875rem;
+}
+
+.allergen-badge {
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-weight: 600;
+  background-color: var(--color-surface-subtle);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.allergen-disclaimer {
+  margin: 1rem 0 0;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
 }
 
 /* Pantry ingredients list */
