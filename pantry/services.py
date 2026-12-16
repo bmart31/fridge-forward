@@ -1,4 +1,4 @@
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, OuterRef, Q, Subquery
 
 from .models import PantryItem, Recipe
 
@@ -17,10 +17,17 @@ def makeable_recipes(user=None):
     matches a pantry of just egg. Every other ingredient must be in the
     pantry; there are no partial matches.
 
+    SCRUM-86: sort by the earliest use-by date among each recipe's pantry
+    ingredients (no date last), then by name.
+
     Returns an empty list if nothing matches.
     """
     items = PantryItem.objects.filter(user=user) if user is not None else PantryItem.objects.all()
     have = items.values("ingredient_id")
+    dated_items = items.filter(
+        ingredient__recipes=OuterRef("pk"),
+        use_by__isnull=False,
+    ).order_by("use_by", "ingredient__name")
     return list(
         Recipe.objects.annotate(
             needed=Count("ingredients", distinct=True),
@@ -29,8 +36,10 @@ def makeable_recipes(user=None):
                 filter=Q(ingredients__in=have) | Q(ingredients__is_staple=True),
                 distinct=True,
             ),
+            earliest_use_by=Subquery(dated_items.values("use_by")[:1]),
+            earliest_ingredient_name=Subquery(dated_items.values("ingredient__name")[:1]),
         )
         .filter(needed__gt=0, matched=F("needed"))
-        .order_by("name", "pk")
+        .order_by(F("earliest_use_by").asc(nulls_last=True), "name", "pk")
         .prefetch_related("ingredients")
     )

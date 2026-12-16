@@ -14,9 +14,16 @@
     {% if pantry %}
       <ul>
         {% for item in pantry %}
-          <li>
-            {{ item.ingredient.name }}
-            <form method="post" action="{% url 'set_use_by' item.pk %}" class="use-by-form"
+          {% with expiry=item.expiry_info %}
+            <li{% if expiry %} class="pantry-item-{{ expiry.level }}"{% endif %}>
+              {{ item.ingredient.name }}
+              {% if expiry %}
+                <span class="expiry-badge expiry-{{ expiry.level }}">
+                  <span class="expiry-icon" aria-hidden="true">{{ expiry.icon }}</span>
+                  {{ expiry.label }}
+                </span>
+              {% endif %}
+              <form method="post" action="{% url 'set_use_by' item.pk %}" class="use-by-form"
                   hx-post="{% url 'set_use_by' item.pk %}" hx-trigger="submit, change"
                   hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
               {% csrf_token %}
@@ -40,6 +47,7 @@
               {% csrf_token %}<button type="submit" aria-label="Remove {{ item.ingredient.name }}">x</button>
             </form>
           </li>
+          {% endwith %}
         {% endfor %}
       </ul>
     {% else %}

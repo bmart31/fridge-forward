@@ -2,6 +2,7 @@ import re
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 def normalise(name):
@@ -87,6 +88,23 @@ def resolve_ingredient(name):
     return ingredient
 
 
+def describe_use_by(use_by, today=None):
+    """SCRUM-86: return (label, level, icon) for a use-by date, or None."""
+    if use_by is None:
+        return None
+    if today is None:
+        today = timezone.localdate()
+    delta = (use_by - today).days
+    if delta < 0:
+        return ("Out of date", "expired", "\u26a0")
+    if delta == 0:
+        return ("Expires today", "today", "\u26a0")
+    if delta == 1:
+        return ("Expires tomorrow", "soon", "\u23f3")
+    level = "soon" if delta <= 2 else "later"
+    return (f"Expires in {delta} days", level, "\u23f3")
+
+
 class PantryItem(models.Model):
     """KUR-01: an ingredient the user currently has."""
     user = models.ForeignKey(
@@ -104,6 +122,14 @@ class PantryItem(models.Model):
             models.UniqueConstraint(fields=["user", "ingredient"], name="unique_user_ingredient"),
         ]
 
+    def expiry_info(self, today=None):
+        """Return dict with text label, severity level, and icon, or None."""
+        info = describe_use_by(self.use_by, today=today)
+        if info is None:
+            return None
+        label, level, icon = info
+        return {"label": label, "level": level, "icon": icon}
+
     def __str__(self):
         return self.ingredient.name
 
@@ -112,6 +138,15 @@ class Recipe(models.Model):
     name = models.CharField(max_length=200)
     ingredients = models.ManyToManyField(Ingredient, related_name="recipes")
     instructions = models.TextField(blank=True)
+
+    def expiry_callout(self, today=None):
+        """SCRUM-86: card note for the earliest-expiring pantry ingredient."""
+        use_by = getattr(self, "earliest_use_by", None)
+        name = getattr(self, "earliest_ingredient_name", None)
+        if not use_by or not name:
+            return None
+        label, level, icon = describe_use_by(use_by, today=today)
+        return {"text": f"Uses your {name} ({label.lower()})", "level": level, "icon": icon}
 
     def steps(self):
         """SR-2.4: the method split into steps, one per line or sentence."""

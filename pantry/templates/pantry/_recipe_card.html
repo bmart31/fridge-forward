@@ -1,6 +1,14 @@
 {# SR-2.4: one suggested recipe. Usage: {% include "pantry/_recipe_card.html" with recipe=r %} #}
 <article class="recipe-card">
   <h3>{{ recipe.name }}</h3>
+  {% with callout=recipe.expiry_callout %}
+    {% if callout %}
+      <p class="expiry-callout expiry-{{ callout.level }}">
+        <span class="expiry-icon" aria-hidden="true">{{ callout.icon }}</span>
+        {{ callout.text }}
+      </p>
+    {% endif %}
+  {% endwith %}
 
   <h4>Ingredients</h4>
   <ul>
