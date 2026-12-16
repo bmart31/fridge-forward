@@ -1,0 +1,8 @@
+{% extends "pantry/base.html" %}
+
+{% block title %}I cooked {{ recipe.name }} — Fridge Forward{% endblock %}
+
+{% block content %}
+  <h2>I cooked {{ recipe.name }}</h2>
+  {% include "pantry/_cooked_confirm.html" %}
+{% endblock %}

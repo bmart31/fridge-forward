@@ -12,6 +12,17 @@
     </ul>
   {% endif %}
 
+  {% if undo_cooked_banner %}
+    <div class="cooked-undo-banner" role="status">
+      <span>Cooked {{ undo_cooked_banner.recipe_name }} — removed {{ undo_cooked_banner.names|join:", " }}.</span>
+      <form method="post" action="{% url 'undo_cooked' %}" class="inline-form"
+            hx-post="{% url 'undo_cooked' %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+        {% csrf_token %}
+        <button type="submit" class="btn-secondary">Undo</button>
+      </form>
+    </div>
+  {% endif %}
+
   {% if ingredient_suggestions %}
     {# SR-4.7: one-click fix for ingredients we don't recognise. #}
     <ul class="ingredient-suggestions" role="status">
