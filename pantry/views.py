@@ -12,16 +12,18 @@ from django.utils.dateparse import parse_date
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from .forms import DeleteAccountForm, SignUpForm
+from .forms import DeleteAccountForm, PreferencesForm, SignUpForm
 from .models import (
     Ingredient,
     IngredientAlias,
     MissingStaple,
     PantryItem,
     Recipe,
+    UserPreferences,
     _find_known_ingredient,
     close_ingredient_match,
     normalise,
+    preferences_summary,
     resolve_ingredient,
     singular_candidates,
 )
@@ -64,6 +66,8 @@ def page_context(user, request=None):
             .order_by("ingredient__name")
         ),
         "recipes": makeable_recipes(user=user),
+        # SR-6.2: "Showing vegetarian, nut-free recipes (change)".
+        "preferences_summary": preferences_summary(user),
         "staples": staples,
         # Recipe cards grey out only the staples this user actually has.
         "available_staple_ids": {s.pk for s in staples if s.has_it},
@@ -100,6 +104,24 @@ def signup(request):
 def account(request):
     """KUR-05 / SCRUM-78: account details, change password and delete account."""
     return render(request, "pantry/account.html")
+
+
+@login_required
+def preferences(request):
+    """SR-6.2: set diets and allergies once; saved to the account.
+
+    A plain form post (Post/Redirect/Get), so it works without JavaScript.
+    """
+    prefs, _ = UserPreferences.objects.get_or_create(user=request.user)
+    if request.method == "POST":
+        form = PreferencesForm(request.POST, instance=prefs)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Your preferences have been saved.")
+            return redirect("home")
+    else:
+        form = PreferencesForm(instance=prefs)
+    return render(request, "pantry/preferences.html", {"form": form})
 
 
 @login_required

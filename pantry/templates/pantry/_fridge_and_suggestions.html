@@ -117,12 +117,20 @@
 
   <section class="recipes-section" aria-labelledby="recipes-heading">
     <h2 id="recipes-heading">You can make</h2>
+    {% if preferences_summary %}
+      {# SR-6.2: remind the user which preferences are filtering suggestions. #}
+      <p class="preferences-summary">Showing {{ preferences_summary }} recipes (<a href="{% url 'preferences' %}">change</a>)</p>
+    {% endif %}
     {% if recipes %}
       <div class="recipes">
         {% for r in recipes %}
           {% include "pantry/_recipe_card.html" with recipe=r %}
         {% endfor %}
       </div>
+      {# SR-6.3: tags are a guide; labels are the authority. #}
+      <p class="allergen-disclaimer" role="note">
+        Allergen and diet information is a guide only. Always check the labels on your ingredients.
+      </p>
     {% else %}
       {# SR-3.2: nothing matches, so no recipes (not even partial matches) are shown. #}
       <div class="no-recipes" role="status">

@@ -9,6 +9,14 @@
       </p>
     {% endif %}
   {% endwith %}
+  {% with allergens=recipe.allergens %}
+    {% if allergens %}
+      {# SR-6.3: allergens derived from the recipe's ingredients. #}
+      <p class="allergen-badges">Contains:
+        {% for allergen in allergens %}<span class="allergen-badge">{{ allergen }}</span>{% endfor %}
+      </p>
+    {% endif %}
+  {% endwith %}
 
   <h4>Ingredients</h4>
   <ul>

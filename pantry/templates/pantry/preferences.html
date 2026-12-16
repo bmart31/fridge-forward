@@ -1,0 +1,38 @@
+{% extends "pantry/base.html" %}
+
+{% block title %}My preferences — Fridge Forward{% endblock %}
+
+{% block content %}
+  {# SR-6.2: a plain form, so it works with JavaScript turned off. #}
+  <section class="auth-card" aria-labelledby="preferences-heading">
+    <h2 id="preferences-heading">My preferences</h2>
+    <p>Tell us once what you can't or don't eat, and we'll never suggest a recipe that includes it.</p>
+
+    <form method="post" action="{% url 'preferences' %}" class="preferences-form">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+
+      <fieldset>
+        <legend>Diets</legend>
+        {% for field in form.diet_fields %}
+          <label for="{{ field.id_for_label }}">{{ field }} {{ field.label }}</label>
+        {% endfor %}
+      </fieldset>
+
+      <fieldset>
+        <legend>Allergies (the 14 UK major allergens)</legend>
+        {{ form.allergens.errors }}
+        {% for choice in form.allergens %}
+          <label for="{{ choice.id_for_label }}">{{ choice.tag }} {{ choice.choice_label }}</label>
+        {% endfor %}
+      </fieldset>
+
+      <p class="allergen-disclaimer" role="note">
+        Allergen and diet information is a guide only. Always check the labels on your ingredients.
+      </p>
+
+      <button type="submit" class="btn btn-primary">Save preferences</button>
+    </form>
+    <p class="auth-alt"><a href="{% url 'home' %}">Back to your fridge</a></p>
+  </section>
+{% endblock %}

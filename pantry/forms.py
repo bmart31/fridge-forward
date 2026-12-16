@@ -2,6 +2,8 @@ from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import UserCreationForm
 
+from .models import Allergen, UserPreferences
+
 User = get_user_model()
 
 
@@ -23,6 +25,24 @@ class SignUpForm(UserCreationForm):
         if User.objects.filter(email__iexact=email).exists():
             raise forms.ValidationError("An account with this email address already exists.")
         return email
+
+
+class PreferencesForm(forms.ModelForm):
+    """SR-6.2: tick boxes for the diets a user follows and allergens they avoid."""
+
+    class Meta:
+        model = UserPreferences
+        fields = ("vegetarian", "vegan", "gluten_free", "dairy_free", "allergens")
+        labels = {"allergens": "Allergies"}
+        widgets = {"allergens": forms.CheckboxSelectMultiple}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["allergens"].queryset = Allergen.objects.order_by("name")
+        self.fields["allergens"].required = False
+
+    def diet_fields(self):
+        return [self[name] for name in ("vegetarian", "vegan", "gluten_free", "dairy_free")]
 
 
 class DeleteAccountForm(forms.Form):
