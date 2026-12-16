@@ -9,7 +9,7 @@ def mark_existing_curated(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("pantry", "0009_seed_staples"),
+        ("pantry", "0010_missingstaple"),
     ]
 
     operations = [
