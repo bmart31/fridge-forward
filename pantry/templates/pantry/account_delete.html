@@ -1,0 +1,16 @@
+{% extends "pantry/base.html" %}
+
+{% block title %}Delete account — Fridge Forward{% endblock %}
+
+{% block content %}
+  <section class="auth-card danger-zone" aria-labelledby="delete-heading">
+    <h2 id="delete-heading">Delete your account</h2>
+    <p>This permanently deletes <strong>{{ user.username }}</strong> and all of its data: your ingredients and your kitchen basics. It can't be undone.</p>
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="btn btn-remove">Delete my account and data</button>
+    </form>
+    <p class="auth-alt"><a href="{% url 'account' %}">Cancel</a></p>
+  </section>
+{% endblock %}
