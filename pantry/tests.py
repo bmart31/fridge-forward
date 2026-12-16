@@ -989,3 +989,91 @@ class CookedBatchRemoveTests(TestCase):
 
         self.client.logout()
         self.assertRedirects(self.client.post(url), f"{reverse('login')}?next={url}")
+
+
+class CookedUndoTests(TestCase):
+    """SCRUM-93: 'Undo' action in cooked success feedback restores removed items."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="undocook", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.toast = make_recipe("Cheese toast", "bread", "cheese")
+        self.bread = Ingredient.objects.get(name="bread")
+        self.cheese = Ingredient.objects.get(name="cheese")
+        for ing in (self.bread, self.cheese):
+            PantryItem.objects.create(user=self.user, ingredient=ing)
+
+    def test_cooked_shows_undo_control_and_restores_items_non_js(self):
+        cook_resp = self.client.post(
+            reverse("cooked_recipe", args=[self.toast.pk]),
+            {"ingredients": [self.bread.pk, self.cheese.pk]},
+            follow=True,
+        )
+        self.assertContains(cook_resp, "Cooked Cheese toast — removed bread, cheese.")
+        self.assertContains(cook_resp, f'action="{reverse("undo_cooked")}"')
+        self.assertContains(cook_resp, ">Undo</button>")
+        self.assertNotContains(cook_resp, "<h3>Cheese toast</h3>", html=True)
+
+        undo_resp = self.client.post(reverse("undo_cooked"), follow=True)
+        self.assertRedirects(undo_resp, reverse("home"))
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "cheese"],
+        )
+        self.assertContains(undo_resp, "<h3>Cheese toast</h3>", html=True)
+        self.assertContains(undo_resp, "Restored bread, cheese.")
+        self.assertNotIn("undo_cooked", self.client.session)
+
+    def test_htmx_cooked_shows_undo_and_htmx_undo_restores_in_place(self):
+        cook_resp = self.client.post(
+            reverse("cooked_recipe", args=[self.toast.pk]),
+            {"ingredients": [self.bread.pk, self.cheese.pk]},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(cook_resp.status_code, 200)
+        self.assertTemplateUsed(cook_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertContains(cook_resp, "Cooked Cheese toast — removed bread, cheese.")
+        self.assertContains(cook_resp, f'hx-post="{reverse("undo_cooked")}"')
+        self.assertContains(cook_resp, ">Undo</button>")
+
+        undo_resp = self.client.post(reverse("undo_cooked"), HTTP_HX_REQUEST="true")
+        self.assertEqual(undo_resp.status_code, 200)
+        self.assertTemplateUsed(undo_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(undo_resp, "pantry/home.html")
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "cheese"],
+        )
+        self.assertContains(undo_resp, "<h3>Cheese toast</h3>", html=True)
+        self.assertContains(undo_resp, "Restored bread, cheese.")
+
+    def test_consuming_undo_clears_snapshot_and_handles_readded_items(self):
+        self.client.post(
+            reverse("cooked_recipe", args=[self.toast.pk]),
+            {"ingredients": [self.bread.pk, self.cheese.pk]},
+        )
+        # Re-add bread manually before clicking Undo.
+        PantryItem.objects.create(user=self.user, ingredient=self.bread)
+
+        self.client.post(reverse("undo_cooked"), follow=True)
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["bread", "cheese"],
+        )
+
+        # Remove bread manually; a second Undo click must not re-add it.
+        PantryItem.objects.filter(user=self.user, ingredient=self.bread).delete()
+        second = self.client.post(reverse("undo_cooked"), follow=True)
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["cheese"],
+        )
+        self.assertNotContains(second, "Restored")
+
+    def test_undo_cooked_requires_post_and_login(self):
+        url = reverse("undo_cooked")
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        self.client.logout()
+        self.assertRedirects(self.client.post(url), f"{reverse('login')}?next={url}")

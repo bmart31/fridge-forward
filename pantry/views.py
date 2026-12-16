@@ -12,12 +12,19 @@ from .models import Ingredient, IngredientAlias, PantryItem, Recipe, normalise, 
 from .services import makeable_recipes
 
 
-def page_context(user):
+def page_context(user, request=None):
     # SR-2.5: built fresh on every request, so suggestions always match the
     # pantry as it is right now. Nothing here is cached.
+    session = getattr(request, "session", None)
+    undo_cooked_banner = (
+        session.pop("undo_cooked_banner")
+        if session is not None and "undo_cooked_banner" in session
+        else None
+    )
     return {
         "pantry": PantryItem.objects.filter(user=user).select_related("ingredient").order_by("ingredient__name"),
         "recipes": makeable_recipes(user=user),
+        "undo_cooked_banner": undo_cooked_banner,
     }
 
 
@@ -29,7 +36,7 @@ def after_change(request):
     (Post/Redirect/Get), which recalculates everything.
     """
     if request.headers.get("HX-Request"):
-        return render(request, "pantry/_fridge_and_suggestions.html", page_context(request.user))
+        return render(request, "pantry/_fridge_and_suggestions.html", page_context(request.user, request=request))
     return redirect("home")
 
 
@@ -48,7 +55,7 @@ def signup(request):
 @login_required
 @never_cache  # SR-2.5: the back button must not show out-of-date suggestions
 def home(request):
-    return render(request, "pantry/home.html", page_context(request.user))
+    return render(request, "pantry/home.html", page_context(request.user, request=request))
 
 
 @login_required
@@ -130,15 +137,48 @@ def cooked_recipe(request, pk):
                     ingredient_id__in=ingredient_ids,
                 )
                 .order_by("ingredient__name")
-                .values_list("pk", "ingredient__name")
+                .values_list("pk", "ingredient_id", "ingredient__name")
             )
             if removed:
                 PantryItem.objects.filter(
                     user=request.user,
-                    pk__in=[item_pk for item_pk, _ in removed],
+                    pk__in=[item_pk for item_pk, _, _ in removed],
                 ).delete()
-                names = ", ".join(name for _, name in removed)
-                messages.success(request, f"Cooked {recipe.name} — removed {names}.")
+                snapshot = {
+                    "recipe_name": recipe.name,
+                    "ingredient_ids": [ing_id for _, ing_id, _ in removed],
+                    "names": [name for _, _, name in removed],
+                }
+                request.session["undo_cooked"] = snapshot
+                request.session["undo_cooked_banner"] = snapshot
+    return after_change(request)
+
+
+@login_required
+@require_POST
+def undo_cooked(request):
+    """Restore ingredients removed by the user's most recent 'I cooked this' action."""
+    snapshot = request.session.pop("undo_cooked", None)
+    request.session.pop("undo_cooked_banner", None)
+    if snapshot:
+        ingredient_ids = snapshot.get("ingredient_ids", [])
+        valid_ids = set(Ingredient.objects.filter(pk__in=ingredient_ids).values_list("pk", flat=True))
+        if valid_ids:
+            with transaction.atomic():
+                existing_ids = set(
+                    PantryItem.objects.filter(user=request.user, ingredient_id__in=valid_ids).values_list(
+                        "ingredient_id", flat=True
+                    )
+                )
+                to_create = [
+                    PantryItem(user=request.user, ingredient_id=ing_id)
+                    for ing_id in valid_ids
+                    if ing_id not in existing_ids
+                ]
+                PantryItem.objects.bulk_create(to_create, ignore_conflicts=True)
+            names = ", ".join(snapshot.get("names", []))
+            if names:
+                messages.success(request, f"Restored {names}.")
     return after_change(request)
 
 

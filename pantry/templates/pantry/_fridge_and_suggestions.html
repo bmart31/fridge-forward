@@ -9,6 +9,17 @@
     </ul>
   {% endif %}
 
+  {% if undo_cooked_banner %}
+    <div class="cooked-undo-banner" role="status">
+      <span>Cooked {{ undo_cooked_banner.recipe_name }} — removed {{ undo_cooked_banner.names|join:", " }}.</span>
+      <form method="post" action="{% url 'undo_cooked' %}" style="display:inline"
+            hx-post="{% url 'undo_cooked' %}" hx-target="#fridge-and-suggestions" hx-swap="outerHTML">
+        {% csrf_token %}
+        <button type="submit">Undo</button>
+      </form>
+    </div>
+  {% endif %}
+
   <section aria-labelledby="my-ingredients-heading">
     <h2 id="my-ingredients-heading">My ingredients ({{ pantry|length }})</h2>
     {% if pantry %}

@@ -9,5 +9,6 @@ urlpatterns = [
     path("remove/<int:pk>/", views.remove_ingredient, name="remove_ingredient"),
     path("cooked/<int:pk>/", views.confirm_cooked, name="confirm_cooked"),
     path("cooked/<int:pk>/done/", views.cooked_recipe, name="cooked_recipe"),
+    path("cooked/undo/", views.undo_cooked, name="undo_cooked"),
     path("ingredients/search", views.search_ingredients, name="search_ingredients"),
 ]
