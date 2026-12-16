@@ -1,13 +1,17 @@
+import re
 import time
 from io import StringIO
 
+from django.contrib import messages
+from django.core import mail
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles import finders
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 
 from .benchmark import create_dummy_recipes
-from .models import Ingredient, IngredientAlias, PantryItem, Recipe, resolve_ingredient
+from .models import Ingredient, IngredientAlias, MissingStaple, PantryItem, Recipe, resolve_ingredient
 from .services import makeable_recipes
 
 User = get_user_model()
@@ -49,6 +53,7 @@ class AuthTests(TestCase):
             reverse("signup"),
             {
                 "username": "alice",
+                "email": "alice@example.com",
                 "password1": "strong-password-123",
                 "password2": "strong-password-123",
             },
@@ -158,6 +163,184 @@ class UserPantryTests(TestCase):
         self.assertEqual([r.name for r in alice_home.context["recipes"]], ["Cheese toast"])
 
 
+class AccountTests(TestCase):
+    """KUR-05 / SCRUM-78: password reset, change password, delete account, privacy note."""
+
+    password = "strong-password-123"
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="alice", email="alice@example.com", password=self.password
+        )
+
+    # Sign-up and privacy note
+
+    def test_kur_05_signup_page_shows_privacy_note(self):
+        resp = self.client.get(reverse("signup"))
+        self.assertContains(resp, "What we store")
+        self.assertContains(resp, "email address (only used for password resets)")
+        self.assertContains(resp, "hashed copy of your password")
+        self.assertContains(resp, "Only you can see your ingredients")
+        self.assertContains(resp, "delete your account and all of this data")
+
+    def test_kur_05_signup_requires_unique_email(self):
+        base = {"password1": self.password, "password2": self.password}
+        resp = self.client.post(reverse("signup"), {"username": "bob", **base})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(User.objects.filter(username="bob").exists())
+
+        resp = self.client.post(reverse("signup"), {"username": "bob", "email": "ALICE@example.com", **base})
+        self.assertContains(resp, "An account with this email address already exists.")
+        self.assertFalse(User.objects.filter(username="bob").exists())
+
+        resp = self.client.post(reverse("signup"), {"username": "bob", "email": "bob@example.com", **base})
+        self.assertRedirects(resp, reverse("home"))
+        self.assertEqual(User.objects.get(username="bob").email, "bob@example.com")
+
+    # Password reset
+
+    def test_kur_05_login_page_links_to_password_reset(self):
+        resp = self.client.get(reverse("login"))
+        self.assertContains(resp, f'href="{reverse("password_reset")}"')
+
+    def test_kur_05_password_reset_pages_use_site_template(self):
+        resp = self.client.get(reverse("password_reset"))
+        self.assertTemplateUsed(resp, "pantry/base.html")
+        self.assertContains(resp, "Reset your password")
+
+    def test_kur_05_forgotten_password_can_be_reset_by_email(self):
+        resp = self.client.post(reverse("password_reset"), {"email": "alice@example.com"})
+        self.assertRedirects(resp, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 1)
+        email = mail.outbox[0]
+        self.assertEqual(email.to, ["alice@example.com"])
+        self.assertEqual(email.subject, "Reset your Fridge Forward password")
+
+        link = re.search(r"https?://[^/\s]+(/accounts/reset/\S+/)", email.body).group(1)
+        # Django swaps the token in the URL for a session value, then redirects.
+        resp = self.client.get(link, follow=True)
+        self.assertContains(resp, "Choose a new password")
+        set_password_url = resp.redirect_chain[-1][0]
+        resp = self.client.post(
+            set_password_url,
+            {"new_password1": "a-brand-new-password-456", "new_password2": "a-brand-new-password-456"},
+        )
+        self.assertRedirects(resp, reverse("password_reset_complete"))
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("a-brand-new-password-456"))
+        self.assertFalse(self.user.check_password(self.password))
+        self.assertTrue(self.client.login(username="alice", password="a-brand-new-password-456"))
+
+    def test_kur_05_password_reset_for_unknown_email_sends_nothing_and_does_not_reveal_it(self):
+        resp = self.client.post(reverse("password_reset"), {"email": "nobody@example.com"})
+        self.assertRedirects(resp, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_kur_05_invalid_reset_link_is_rejected(self):
+        resp = self.client.get(reverse("password_reset_confirm", args=["MQ", "bad-token"]))
+        self.assertContains(resp, "This reset link is invalid")
+
+    # Change password
+
+    def test_kur_05_change_password_requires_login(self):
+        resp = self.client.get(reverse("password_change"))
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('password_change')}")
+
+    def test_kur_05_user_can_change_password_and_stays_logged_in(self):
+        self.client.force_login(self.user)
+        account = self.client.get(reverse("account"))
+        self.assertContains(account, f'href="{reverse("password_change")}"')
+
+        resp = self.client.post(
+            reverse("password_change"),
+            {
+                "old_password": self.password,
+                "new_password1": "a-brand-new-password-456",
+                "new_password2": "a-brand-new-password-456",
+            },
+        )
+        self.assertRedirects(resp, reverse("password_change_done"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("a-brand-new-password-456"))
+        self.assertEqual(self.client.get(reverse("home")).status_code, 200)
+
+    def test_kur_05_change_password_rejects_wrong_old_password(self):
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            reverse("password_change"),
+            {
+                "old_password": "wrong-password",
+                "new_password1": "a-brand-new-password-456",
+                "new_password2": "a-brand-new-password-456",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.password))
+
+    # Account page and deletion
+
+    def test_kur_05_header_links_to_account_page(self):
+        self.client.force_login(self.user)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, f'href="{reverse("account")}"')
+        account = self.client.get(reverse("account"))
+        self.assertContains(account, "alice@example.com")
+        self.assertContains(account, f'href="{reverse("delete_account")}"')
+
+    def test_kur_05_account_pages_require_login(self):
+        for name in ("account", "delete_account"):
+            with self.subTest(name=name):
+                url = reverse(name)
+                self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+        self.client.post(reverse("delete_account"), {"password": self.password})
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+    def test_kur_05_delete_account_removes_user_and_all_their_data(self):
+        egg, _ = Ingredient.objects.get_or_create(name="egg")
+        salt = Ingredient.objects.get(name="salt", is_staple=True)  # seeded by migration
+        make_recipe("Boiled egg", "egg")
+        bob = User.objects.create_user(username="bob", email="bob@example.com", password=self.password)
+        PantryItem.objects.create(user=bob, ingredient=egg)
+
+        self.client.force_login(self.user)
+        self.client.post(reverse("add_ingredient"), {"names": "egg, mystery spice"})
+        MissingStaple.objects.create(user=self.user, ingredient=salt)
+        self.assertEqual(PantryItem.objects.filter(user=self.user).count(), 2)
+
+        # GET only shows the confirmation page; nothing is deleted yet.
+        self.assertContains(self.client.get(reverse("delete_account")), "Delete my account and data")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+        resp = self.client.post(reverse("delete_account"), {"password": self.password})
+        self.assertRedirects(resp, reverse("account_deleted"))
+
+        self.assertFalse(User.objects.filter(pk=self.user.pk).exists())
+        self.assertFalse(PantryItem.objects.filter(user_id=self.user.pk).exists())
+        self.assertFalse(MissingStaple.objects.filter(user_id=self.user.pk).exists())
+        # The ingredient only alice typed is gone; shared ones stay.
+        self.assertFalse(Ingredient.objects.filter(name="mystery spice").exists())
+        self.assertTrue(Ingredient.objects.filter(name="egg").exists())
+        self.assertTrue(Ingredient.objects.filter(name="salt").exists())
+        # Other users are untouched.
+        self.assertTrue(PantryItem.objects.filter(user=bob, ingredient=egg).exists())
+
+        # Logged out, and the old password no longer works.
+        self.assertRedirects(
+            self.client.get(reverse("home")), f"{reverse('login')}?next={reverse('home')}"
+        )
+        self.assertFalse(self.client.login(username="alice", password=self.password))
+
+    def test_kur_05_delete_account_needs_correct_password(self):
+        self.client.force_login(self.user)
+        self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        resp = self.client.post(reverse("delete_account"), {"password": "wrong-password"})
+        self.assertContains(resp, "That password is incorrect.")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+        self.assertEqual(PantryItem.objects.filter(user=self.user).count(), 1)
+
+
 class AddIngredientTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="tester", password="strong-password-123")
@@ -168,10 +351,38 @@ class AddIngredientTests(TestCase):
         self.assertContains(resp, '<label for="ingredient-input">Add an ingredient</label>', html=True)
 
     def test_add_one_item(self):  # KUR-01, KUR-04
-        self.client.post(reverse("add_ingredient"), {"names": "  Egg  "})
+        resp = self.client.post(reverse("add_ingredient"), {"names": "  Egg  "}, follow=True)
         self.assertEqual(
             list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
             ["egg"],
+        )
+        self.assertContains(resp, "Added egg")
+
+    def test_add_shows_confirmation_and_keeps_input_cleared_and_focused(self):
+        home_resp = self.client.get(reverse("home"))
+        self.assertContains(home_resp, 'id="ingredient-input"')
+        self.assertContains(home_resp, "autofocus")
+        self.assertContains(home_resp, '<button type="submit" class="btn btn-primary">Add</button>', html=True)
+        self.assertContains(home_resp, ".focus()")
+
+        resp = self.client.post(reverse("add_ingredient"), {"names": "tomato"}, follow=True)
+        self.assertRedirects(self.client.post(reverse("add_ingredient"), {"names": "garlic"}), reverse("home"))
+        self.assertContains(resp, "Added tomato")
+        self.assertContains(resp, "autofocus")
+        input_tag = resp.content.decode().split('id="ingredient-input"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("value=", input_tag)
+
+    def test_add_five_ingredients_sequentially_without_leaving_home(self):
+        ingredients = ["egg", "butter", "bread", "cheese", "tomato"]
+        for name in ingredients:
+            resp = self.client.post(reverse("add_ingredient"), {"names": name}, follow=True)
+            self.assertEqual(resp.status_code, 200)
+            self.assertContains(resp, f"Added {name}")
+            self.assertContains(resp, "autofocus")
+
+        self.assertEqual(
+            sorted(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            sorted(ingredients),
         )
 
     def test_add_comma_separated_and_normalised(self):  # KUR-01, KUR-04
@@ -369,6 +580,11 @@ class IngredientAliasTests(TestCase):
         resp = self.client.get(reverse("home"))
         self.assertContains(resp, "Roasted courgette")
 
+    def test_confirmation_uses_canonical_name(self):  # with SCRUM-63's "Added ..." message
+        make_recipe("Courgette frittata", "courgette", "egg")  # so neither gets SR-4.7's "unused" note
+        resp =self.client.post(reverse("add_ingredient"), {"names": "Zucchini, eggs"}, follow=True)
+        self.assertContains(resp, "Added courgette, egg")
+
     def test_alias_lookup_is_case_and_whitespace_insensitive(self):
         for raw, expected in [
             ("  ZUCCHINI ", "courgette"),
@@ -411,7 +627,7 @@ class IngredientSearchTests(TestCase):
         self.client.force_login(self.user)
         Ingredient.objects.all().delete()
         for name in ("tomato", "tofu", "potato", "butter", "avocado"):
-            Ingredient.objects.create(name=name)
+            Ingredient.objects.create(name=name, is_curated=True)
 
     def test_search_requires_login(self):
         self.client.logout()
@@ -432,7 +648,7 @@ class IngredientSearchTests(TestCase):
 
     def test_results_limited_to_ten(self):
         for i in range(15):
-            Ingredient.objects.create(name=f"chili {i:02}")
+            Ingredient.objects.create(name=f"chili {i:02}", is_curated=True)
         resp = self.client.get(reverse("search_ingredients"), {"q": "ch"})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.json()["results"]), 10)
@@ -600,6 +816,105 @@ class StapleMatchingTests(TestCase):
             makeable_recipes(self.user)
 
 
+class PerUserStapleTests(TestCase):
+    """SCRUM-75 / SR-3.4: each user can untick staples they have run out of."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="cook", password="strong-password-123")
+        self.other = User.objects.create_user(username="other", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.fried_egg = make_recipe("Fried egg", "egg", "salt", "oil")
+        self.boiled_egg = make_recipe("Boiled egg", "egg", "water")
+        self.oil = Ingredient.objects.get(name="oil")
+        for u in (self.user, self.other):
+            PantryItem.objects.create(user=u, ingredient=Ingredient.objects.get(name="egg"))
+
+    def staple_ids(self, *names):
+        return [str(Ingredient.objects.get(name=n).pk) for n in names]
+
+    def save_staples(self, *ticked, **extra):
+        return self.client.post(reverse("update_staples"), {"staples": self.staple_ids(*ticked)}, **extra)
+
+    def test_sr_3_4_new_users_have_every_staple_ticked(self):
+        resp = self.client.get(reverse("home"))
+        self.assertEqual([s.name for s in resp.context["staples"]], ["oil", "pepper", "salt", "water"])
+        self.assertTrue(all(s.has_it for s in resp.context["staples"]))
+        self.assertContains(
+            resp,
+            f'<input type="checkbox" id="staple-{self.oil.pk}" name="staples" value="{self.oil.pk}" checked>',
+            html=True,
+        )
+        self.assertEqual(makeable_recipes(self.user), [self.boiled_egg, self.fried_egg])
+
+    def test_sr_3_4_unticking_oil_hides_recipes_that_need_oil(self):
+        resp = self.save_staples("pepper", "salt", "water")
+        self.assertRedirects(resp, reverse("home"))
+        self.assertEqual(list(MissingStaple.objects.filter(user=self.user).values_list("ingredient__name", flat=True)), ["oil"])
+        self.assertEqual(makeable_recipes(self.user), [self.boiled_egg])
+
+    def test_sr_3_4_other_users_are_unaffected(self):
+        self.save_staples("pepper", "salt", "water")
+        self.assertEqual(makeable_recipes(self.other), [self.boiled_egg, self.fried_egg])
+
+    def test_sr_3_4_unticked_staple_counts_again_if_added_to_pantry(self):
+        self.save_staples("pepper", "salt", "water")
+        PantryItem.objects.create(user=self.user, ingredient=self.oil)
+        self.assertIn(self.fried_egg, makeable_recipes(self.user))
+
+    def test_sr_3_4_reticking_restores_the_staple(self):
+        self.save_staples("pepper", "salt", "water")
+        self.save_staples("oil", "pepper", "salt", "water")
+        self.assertFalse(MissingStaple.objects.filter(user=self.user).exists())
+        self.assertIn(self.fried_egg, makeable_recipes(self.user))
+
+    def test_sr_3_4_unticking_everything_then_saving_again_is_idempotent(self):
+        self.save_staples()
+        self.save_staples()
+        self.assertEqual(MissingStaple.objects.filter(user=self.user).count(), 4)
+        self.assertEqual(makeable_recipes(self.user), [])
+
+    def test_sr_3_4_non_staple_and_junk_ids_are_ignored(self):
+        egg = Ingredient.objects.get(name="egg")
+        self.client.post(reverse("update_staples"), {"staples": self.staple_ids("oil", "pepper", "salt", "water") + [str(egg.pk), "abc"]})
+        self.assertFalse(MissingStaple.objects.filter(user=self.user).exists())
+
+    def test_sr_3_4_htmx_save_returns_updated_suggestions_and_unticked_box(self):
+        resp = self.save_staples("pepper", "salt", "water", HTTP_HX_REQUEST="true")
+        self.assertTemplateUsed(resp, "pantry/_fridge_and_suggestions.html")
+        self.assertNotContains(resp, "<h3>Fried egg</h3>", html=True)
+        self.assertContains(
+            resp,
+            f'<input type="checkbox" id="staple-{self.oil.pk}" name="staples" value="{self.oil.pk}">',
+            html=True,
+        )
+
+    def test_sr_3_4_form_works_without_javascript(self):
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, f'action="{reverse("update_staples")}"')
+        self.assertContains(resp, '<noscript><button type="submit" class="btn btn-secondary">Save kitchen basics</button></noscript>', html=True)
+
+    def test_sr_3_4_card_only_greys_staples_the_user_has(self):
+        self.save_staples("pepper", "salt", "water")
+        PantryItem.objects.create(user=self.user, ingredient=self.oil)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<li class="staple">salt (staple)</li>', html=True)
+        self.assertContains(resp, "<li>oil</li>", html=True)
+
+    def test_sr_3_4_requires_login_and_post(self):
+        self.assertEqual(self.client.get(reverse("update_staples")).status_code, 405)
+        self.client.logout()
+        resp = self.save_staples()
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn(reverse("login"), resp.url)
+        self.assertFalse(MissingStaple.objects.exists())
+
+    def test_sr_3_4_query_count_unchanged(self):
+        self.save_staples("pepper", "salt", "water")
+        with self.assertNumQueries(2):
+            makeable_recipes(self.user)
+
+
 class NoRecipesMessageTests(TestCase):
     """SCRUM-57 / SR-3.2: a clear message, and no recipes, when nothing matches."""
 
@@ -714,8 +1029,8 @@ class SuggestionsUpdateTests(TestCase):
 class PerformanceTests(TestCase):
     """SCRUM-54 / SR-2.3: suggestions stay fast with a large recipe database."""
 
-    # session + user + pantry list + matching recipes + their ingredients
-    HOME_QUERIES = 5
+    # session + user + kitchen basics (SR-3.4) + pantry list + matching recipes + their ingredients
+    HOME_QUERIES = 6
 
     def setUp(self):
         self.user = User.objects.create_user(username="perf", password="strong-password-123")
@@ -912,6 +1227,249 @@ class CookedConfirmationUITests(TestCase):
         self.client.logout()
         url = reverse("confirm_cooked", args=[self.fried_egg.pk])
         self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+
+
+class CuratedAutocompleteTests(TestCase):
+    """SCRUM-77: user-typed unknown ingredients stay uncurated and out of autocomplete."""
+
+    def setUp(self):
+        self.user_a = User.objects.create_user(username="user_a", password="strong-password-123")
+        self.user_b = User.objects.create_user(username="user_b", password="strong-password-123")
+
+    def test_user_typed_unknown_ingredient_not_suggested_to_other_users(self):
+        call_command("loaddata", "recipes", verbosity=0)
+
+        self.client.force_login(self.user_a)
+        self.client.post(reverse("add_ingredient"), {"names": "chiken, asdf"})
+        self.assertFalse(Ingredient.objects.get(name="chiken").is_curated)
+        self.assertFalse(Ingredient.objects.get(name="asdf").is_curated)
+
+        self.client.force_login(self.user_b)
+        chi_results = self.client.get(reverse("search_ingredients"), {"q": "chi"}).json()["results"]
+        self.assertIn("chicken", chi_results)
+        self.assertNotIn("chiken", chi_results)
+
+        as_results = self.client.get(reverse("search_ingredients"), {"q": "as"}).json()["results"]
+        self.assertNotIn("asdf", as_results)
+
+    def test_fixture_recipe_and_alias_ingredients_are_suggested(self):
+        call_command("loaddata", "recipes", verbosity=0)
+        self.assertTrue(Ingredient.objects.get(name="chicken").is_curated)
+
+        make_recipe("Truffle pasta", "pasta", "truffle")
+
+        self.client.force_login(self.user_b)
+        tr_results = self.client.get(reverse("search_ingredients"), {"q": "tr"}).json()["results"]
+        self.assertIn("truffle", tr_results)
+
+        zuc_results = self.client.get(reverse("search_ingredients"), {"q": "zuc"}).json()["results"]
+        self.assertIn("zucchini", zuc_results)
+
+    def test_admin_added_ingredient_defaults_to_curated(self):
+        admin = User.objects.create_superuser(username="admin", password="strong-password-123")
+        self.client.force_login(admin)
+
+        add_url = reverse("admin:pantry_ingredient_add")
+        form_resp = self.client.get(add_url)
+        self.assertEqual(form_resp.status_code, 200)
+        self.assertContains(form_resp, 'name="is_curated"')
+
+        resp = self.client.post(add_url, {"name": "paprika", "is_curated": "on"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(Ingredient.objects.get(name="paprika").is_curated)
+
+        self.client.force_login(self.user_b)
+        results = self.client.get(reverse("search_ingredients"), {"q": "pap"}).json()["results"]
+        self.assertIn("paprika", results)
+
+
+class UnknownIngredientFeedbackTests(TestCase):
+    """SCRUM-76 / SR-4.7: close-match suggestions, one-click swap, and unused markers."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="typos", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        make_recipe("Grilled chicken", "chicken")
+
+    def test_sr_4_7_typo_adds_item_and_shows_did_you_mean_prompt(self):
+        resp = self.client.post(reverse("add_ingredient"), {"names": "chiken"}, follow=True)
+        self.assertEqual(resp.status_code, 200)
+        item = PantryItem.objects.get(user=self.user)
+        self.assertEqual(item.ingredient.name, "chiken")
+        self.assertContains(resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(resp, f'action="{reverse("swap_ingredient", args=[item.pk])}"')
+        self.assertContains(resp, 'name="replacement" value="chicken"')
+        self.assertContains(resp, "Use chicken")
+        self.assertContains(resp, 'class="pantry-item unused-ingredient"')
+        self.assertContains(resp, "not used in any recipe yet")
+
+    def test_sr_4_7_one_click_swap_replaces_typo_with_suggested_ingredient(self):
+        self.client.post(reverse("add_ingredient"), {"names": "chiken"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+
+        resp = self.client.post(
+            reverse("swap_ingredient", args=[item.pk]),
+            {"replacement": "chicken"},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["chicken"],
+        )
+        self.assertFalse(Ingredient.objects.filter(name="chiken").exists())
+        self.assertContains(resp, "Grilled chicken")
+        self.assertNotContains(resp, "not used in any recipe yet")
+
+    def test_sr_4_7_typo_matches_aliases_and_swaps_to_canonical(self):
+        make_recipe("Roasted courgette", "courgette")
+        resp = self.client.post(reverse("add_ingredient"), {"names": "zuchini"}, follow=True)
+        item = PantryItem.objects.get(user=self.user, ingredient__name="zuchini")
+        self.assertContains(resp, "We don't know 'zuchini'. Did you mean zucchini?")
+
+        swap_resp = self.client.post(
+            reverse("swap_ingredient", args=[item.pk]),
+            {"replacement": "zucchini"},
+            follow=True,
+        )
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["courgette"],
+        )
+        self.assertContains(swap_resp, "Roasted courgette")
+
+    def test_sr_4_7_htmx_typo_prompt_and_one_click_swap(self):
+        add_resp = self.client.post(
+            reverse("add_ingredient"),
+            {"names": "chiken"},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(add_resp.status_code, 200)
+        self.assertTemplateUsed(add_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(add_resp, "pantry/home.html")
+        item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+        self.assertContains(add_resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(add_resp, f'hx-post="{reverse("swap_ingredient", args=[item.pk])}"')
+
+        swap_resp = self.client.post(
+            reverse("swap_ingredient", args=[item.pk]),
+            {"replacement": "chicken"},
+            HTTP_HX_REQUEST="true",
+        )
+        self.assertEqual(swap_resp.status_code, 200)
+        self.assertTemplateUsed(swap_resp, "pantry/_fridge_and_suggestions.html")
+        self.assertTemplateNotUsed(swap_resp, "pantry/home.html")
+        self.assertContains(swap_resp, "Grilled chicken")
+        self.assertNotContains(swap_resp, "not used in any recipe yet")
+
+    def test_sr_4_7_real_unused_ingredient_shows_informative_note_not_error(self):
+        for headers in ({}, {"HTTP_HX_REQUEST": "true"}):
+            PantryItem.objects.filter(user=self.user).delete()
+            Ingredient.objects.filter(name="saffron").delete()
+            with self.subTest(htmx=bool(headers)):
+                resp = self.client.post(
+                    reverse("add_ingredient"),
+                    {"names": "saffron"},
+                    follow=not headers,
+                    **headers,
+                )
+                self.assertEqual(resp.status_code, 200)
+                self.assertTrue(PantryItem.objects.filter(user=self.user, ingredient__name="saffron").exists())
+                self.assertNotContains(resp, "Did you mean")
+                self.assertNotContains(resp, 'class="message message-error"')
+                self.assertNotContains(resp, 'role="alert"')
+                self.assertContains(resp, 'class="message message-info"')
+                self.assertContains(resp, "No recipes use it yet")
+                self.assertContains(resp, 'class="pantry-item unused-ingredient"')
+                self.assertContains(resp, "not used in any recipe yet")
+                msgs = list(resp.context["messages"])
+                self.assertTrue(msgs)
+                self.assertTrue(all(m.level == messages.INFO for m in msgs))
+
+    def test_sr_4_7_swap_when_target_already_in_pantry_deduplicates(self):
+        self.client.post(reverse("add_ingredient"), {"names": "chicken"})
+        self.client.post(reverse("add_ingredient"), {"names": "chiken"})
+        chiken_item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+
+        resp = self.client.post(
+            reverse("swap_ingredient", args=[chiken_item.pk]),
+            {"replacement": "chicken"},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            list(PantryItem.objects.filter(user=self.user).values_list("ingredient__name", flat=True)),
+            ["chicken"],
+        )
+        self.assertFalse(Ingredient.objects.filter(name="chiken").exists())
+
+    def test_sr_4_7_mixed_add_gives_one_feedback_line_per_item(self):  # with SCRUM-63 and SCRUM-75
+        make_recipe("Fried egg", "egg", "oil")
+        resp = self.client.post(reverse("add_ingredient"), {"names": "egg, chiken, saffron, salt"}, follow=True)
+        self.assertContains(resp, "Added egg, salt")  # known ingredients (staples included)
+        self.assertContains(resp, "We don't know 'chiken'. Did you mean chicken?")
+        self.assertContains(resp, "Added &#x27;saffron&#x27;. No recipes use it yet")  # quotes are HTML-escaped
+        self.assertNotContains(resp, "Added egg, chiken")
+        self.assertContains(resp, "Kitchen basics")  # SR-3.4 section still rendered alongside
+        self.assertContains(resp, "<h3>Fried egg</h3>", html=True)
+
+    def test_sr_4_7_swap_requires_post_and_ignores_other_users_items(self):
+        self.client.post(reverse("add_ingredient"), {"names": "chiken"})
+        item = PantryItem.objects.get(user=self.user, ingredient__name="chiken")
+
+        self.assertEqual(self.client.get(reverse("swap_ingredient", args=[item.pk])).status_code, 405)
+
+        bob = User.objects.create_user(username="bob", password="strong-password-123")
+        self.client.force_login(bob)
+        self.client.post(reverse("swap_ingredient", args=[item.pk]), {"replacement": "chicken"})
+        self.assertTrue(PantryItem.objects.filter(pk=item.pk, user=self.user, ingredient__name="chiken").exists())
+
+
+class AccessibilityAndStylingTests(TestCase):
+    """SCRUM-64: accessible base template, landmarks, skip link, and responsive CSS."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="a11y", password="strong-password-123")
+
+    def test_base_landmarks_lang_skip_link_and_stylesheet_on_pages(self):
+        for url in (reverse("login"), reverse("signup")):
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertTemplateUsed(resp, "pantry/base.html")
+                self.assertContains(resp, '<html lang="en">')
+                self.assertContains(resp, '<a class="skip-link" href="#main-content">Skip to content</a>', html=True)
+                self.assertContains(resp, "<header")
+                self.assertContains(resp, '<main id="main-content"')
+                self.assertContains(resp, "<footer")
+                self.assertContains(resp, 'href="/static/pantry/styles.css"')
+
+        self.client.force_login(self.user)
+        home_resp = self.client.get(reverse("home"))
+        self.assertEqual(home_resp.status_code, 200)
+        self.assertTemplateUsed(home_resp, "pantry/base.html")
+        self.assertTemplateUsed(home_resp, "pantry/home.html")
+        self.assertContains(home_resp, '<html lang="en">')
+        self.assertContains(home_resp, '<a class="skip-link" href="#main-content">Skip to content</a>', html=True)
+        self.assertContains(home_resp, "<header")
+        self.assertContains(home_resp, '<main id="main-content"')
+        self.assertContains(home_resp, "<footer")
+        self.assertContains(home_resp, 'href="/static/pantry/styles.css"')
+
+    def test_stylesheet_is_discoverable_and_defines_accessibility_rules(self):
+        css_path = finders.find("pantry/styles.css")
+        self.assertIsNotNone(css_path)
+        with open(css_path, encoding="utf-8") as fh:
+            css = fh.read()
+        self.assertIn("font-size: 1rem;", css)
+        self.assertIn(":focus-visible", css)
+        self.assertIn(".skip-link", css)
+        self.assertIn("@media (min-width:", css)
+        self.assertIn("min-height: 2.25rem;", css)
+        self.assertIn("min-height: 2.75rem;", css)
+
+
 
 
 class CookedBatchRemoveTests(TestCase):

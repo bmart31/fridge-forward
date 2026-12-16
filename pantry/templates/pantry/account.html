@@ -1,0 +1,23 @@
+{% extends "pantry/base.html" %}
+
+{% block title %}Your account — Fridge Forward{% endblock %}
+
+{% block content %}
+  <section class="auth-card" aria-labelledby="account-heading">
+    <h2 id="account-heading">Your account</h2>
+    <dl class="account-details">
+      <dt>Username</dt>
+      <dd>{{ user.username }}</dd>
+      <dt>Email</dt>
+      <dd>{{ user.email|default:"Not set" }}</dd>
+    </dl>
+    <p class="auth-alt"><a href="{% url 'password_change' %}">Change your password</a></p>
+    <p class="auth-alt"><a href="{% url 'home' %}">Back to your fridge</a></p>
+  </section>
+
+  <section class="auth-card danger-zone" aria-labelledby="delete-heading">
+    <h2 id="delete-heading">Delete your account</h2>
+    <p>This permanently deletes your account and everything stored with it: your ingredients and your kitchen basics. It can't be undone.</p>
+    <p class="auth-alt"><a href="{% url 'delete_account' %}" class="danger-link">Delete my account</a></p>
+  </section>
+{% endblock %}
