@@ -1,4 +1,4 @@
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, OuterRef, Q, Subquery
 
 from .models import PantryItem, Recipe, available_staples
 
@@ -17,6 +17,9 @@ def makeable_recipes(user=None):
     matches a pantry of just egg. Every other ingredient must be in the
     pantry; there are no partial matches.
 
+    SCRUM-86: sort by the earliest use-by date among each recipe's pantry
+    ingredients (no date last), then by name.
+
     SR-3.4: a staple the user has unticked in "Kitchen basics" (MissingStaple)
     is no longer assumed, so it must be in the pantry like any other
     ingredient. Both lookups are subqueries, so the query count is unchanged.
@@ -25,6 +28,10 @@ def makeable_recipes(user=None):
     """
     items = PantryItem.objects.filter(user=user) if user is not None else PantryItem.objects.all()
     have = items.values("ingredient_id")
+    dated_items = items.filter(
+        ingredient__recipes=OuterRef("pk"),
+        use_by__isnull=False,
+    ).order_by("use_by", "ingredient__name")
     staples = available_staples(user).values("pk")
     return list(
         Recipe.objects.annotate(
@@ -34,8 +41,10 @@ def makeable_recipes(user=None):
                 filter=Q(ingredients__in=have) | Q(ingredients__in=staples),
                 distinct=True,
             ),
+            earliest_use_by=Subquery(dated_items.values("use_by")[:1]),
+            earliest_ingredient_name=Subquery(dated_items.values("ingredient__name")[:1]),
         )
         .filter(needed__gt=0, matched=F("needed"))
-        .order_by("name", "pk")
+        .order_by(F("earliest_use_by").asc(nulls_last=True), "name", "pk")
         .prefetch_related("ingredients")
     )

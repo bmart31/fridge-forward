@@ -47,11 +47,18 @@
       {% if pantry %}
         <ul>
           {% for item in pantry %}
-            <li class="pantry-item{% if not item.used_in_recipes %} unused-ingredient{% endif %}">
+            {% with expiry=item.expiry_info %}
+            <li class="pantry-item{% if not item.used_in_recipes %} unused-ingredient{% endif %}{% if expiry %} pantry-item-{{ expiry.level }}{% endif %}">
               <span class="pantry-item-name">
                 {{ item.ingredient.name }}
                 {% if not item.used_in_recipes %}
                   <span class="unused-note">(not used in any recipe yet)</span>
+                {% endif %}
+                {% if expiry %}
+                  <span class="expiry-badge expiry-{{ expiry.level }}">
+                    <span class="expiry-icon" aria-hidden="true">{{ expiry.icon }}</span>
+                    {{ expiry.label }}
+                  </span>
                 {% endif %}
               </span>
               <form method="post" action="{% url 'set_use_by' item.pk %}" class="use-by-form"
@@ -78,6 +85,7 @@
                 {% csrf_token %}<button type="submit" class="btn-remove" aria-label="Remove {{ item.ingredient.name }}">&times;</button>
               </form>
             </li>
+            {% endwith %}
           {% endfor %}
         </ul>
       {% else %}

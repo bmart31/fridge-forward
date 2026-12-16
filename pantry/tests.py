@@ -1269,6 +1269,96 @@ class UseByDateTests(TestCase):
         self.assertIsNone(item.use_by)
 
 
+class UseByPriorityTests(TestCase):
+    """SCRUM-86: expiry labels with icons, recipe sorting by earliest use-by, and card callouts."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="waste", password="strong-password-123")
+        self.client.force_login(self.user)
+        Recipe.objects.all().delete()
+        self.today = timezone.localdate()
+
+    def have(self, name, offset_days=None):
+        ing, _ = Ingredient.objects.get_or_create(name=name)
+        use_by = None if offset_days is None else self.today + timedelta(days=offset_days)
+        return PantryItem.objects.create(user=self.user, ingredient=ing, use_by=use_by)
+
+    def test_pantry_shows_expiry_text_and_icon_not_only_colour(self):
+        self.have("cheese", -1)
+        self.have("milk", 0)
+        self.have("spinach", 1)
+        self.have("egg", 2)
+        self.have("bread", None)
+
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, '<span class="expiry-icon" aria-hidden="true">\u26a0</span>', count=2)
+        self.assertContains(resp, '<span class="expiry-icon" aria-hidden="true">\u23f3</span>', count=2)
+        self.assertContains(resp, "Out of date")
+        self.assertContains(resp, "Expires today")
+        self.assertContains(resp, "Expires tomorrow")
+        self.assertContains(resp, "Expires in 2 days")
+
+    def test_suggestions_sorted_by_earliest_use_by_then_name_no_date_last(self):
+        self.have("carrot", -1)
+        self.have("spinach", 1)
+        self.have("egg", 5)
+        self.have("cheese", 2)
+        self.have("bread", None)
+        self.have("banana", None)
+
+        make_recipe("Apple toast", "bread")
+        make_recipe("Banana smoothie", "banana")
+        make_recipe("Cheese toast", "bread", "cheese")
+        make_recipe("Spinach omelette", "egg", "spinach")
+        make_recipe("Expired soup", "carrot")
+        make_recipe("Carrot salad", "carrot")  # ties with Expired soup on -1 day; C before E
+
+        names = [r.name for r in makeable_recipes(user=self.user)]
+        self.assertEqual(
+            names,
+            [
+                "Carrot salad",
+                "Expired soup",
+                "Spinach omelette",
+                "Cheese toast",
+                "Apple toast",
+                "Banana smoothie",
+            ],
+        )
+
+    def test_recipe_card_shows_earliest_expiring_ingredient_callout(self):
+        self.have("spinach", 1)
+        self.have("egg", 5)
+        self.have("bread", None)
+        make_recipe("Spinach omelette", "egg", "spinach")
+        make_recipe("Plain toast", "bread")
+
+        resp = self.client.get(reverse("home"))
+        html = resp.content.decode()
+        cards = html.split('<article class="recipe-card">')[1:]
+        self.assertEqual(len(cards), 2)
+        self.assertIn("Spinach omelette", cards[0])
+        self.assertIn("Uses your spinach (expires tomorrow)", cards[0])
+        self.assertNotIn("Uses your egg", cards[0])
+        self.assertIn("Plain toast", cards[1])
+        self.assertNotIn("expiry-callout", cards[1])
+
+    def test_expiry_callout_and_sort_are_scoped_per_user(self):
+        make_recipe("Spinach salad", "spinach")
+        self.have("spinach", 1)
+
+        other = User.objects.create_user(username="other", password="strong-password-123")
+        PantryItem.objects.create(
+            user=other,
+            ingredient=Ingredient.objects.get(name="spinach"),
+            use_by=self.today + timedelta(days=4),
+        )
+
+        self.assertContains(self.client.get(reverse("home")), "Uses your spinach (expires tomorrow)")
+        self.client.force_login(other)
+        self.assertContains(self.client.get(reverse("home")), "Uses your spinach (expires in 4 days)")
+
+
 class CookedConfirmationUITests(TestCase):
     """SCRUM-91: 'I cooked this' button and pre-ticked non-staple confirmation UI."""
 

@@ -504,6 +504,49 @@ input:not([type]) {
   font-size: 0.8rem;
 }
 
+/* Expiry badges and recipe callouts (SCRUM-86). Text label + icon, so colour isn't the only cue. */
+.expiry-badge,
+.expiry-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.expiry-callout {
+  margin: 0 0 0.5rem;
+  border-radius: 6px;
+  padding: 0.25rem 0.625rem;
+}
+
+.expiry-expired {
+  background-color: var(--color-error-bg);
+  color: var(--color-error-text);
+  border-color: var(--color-error-border);
+}
+
+.expiry-today {
+  background-color: #fef3c7;
+  color: #78350f;
+  border-color: #92400e;
+}
+
+.expiry-soon {
+  background-color: #fff7ed;
+  color: #7c2d12;
+  border-color: #9a3412;
+}
+
+.expiry-later {
+  background-color: var(--color-info-bg);
+  color: var(--color-info-text);
+  border-color: var(--color-info-border);
+}
+
 .empty-state {
   margin: 0;
   color: var(--color-text-muted);
