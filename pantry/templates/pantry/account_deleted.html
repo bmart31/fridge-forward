@@ -1,0 +1,11 @@
+{% extends "pantry/base.html" %}
+
+{% block title %}Account deleted — Fridge Forward{% endblock %}
+
+{% block content %}
+  <section class="auth-card" aria-labelledby="deleted-heading">
+    <h2 id="deleted-heading">Your account has been deleted</h2>
+    <p role="status">Your account and all of its data have been permanently removed.</p>
+    <p class="auth-alt"><a href="{% url 'signup' %}">Create a new account</a></p>
+  </section>
+{% endblock %}
