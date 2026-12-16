@@ -10,6 +10,7 @@
       {{ form.as_p }}
       <button type="submit" class="btn btn-primary">Log in</button>
     </form>
+    <p class="auth-alt"><a href="{% url 'password_reset' %}">Forgotten your password?</a></p>
     <p class="auth-alt">Need an account? <a href="{% url 'signup' %}">Sign up</a>.</p>
   </section>
 {% endblock %}

@@ -1,7 +1,6 @@
 from django.contrib import messages
-from django.contrib.auth import login
+from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import UserCreationForm
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.http import JsonResponse
@@ -9,6 +8,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
+from .forms import DeleteAccountForm, SignUpForm
 from .models import (
     Ingredient,
     IngredientAlias,
@@ -75,14 +75,55 @@ def after_change(request):
 
 def signup(request):
     if request.method == "POST":
-        form = UserCreationForm(request.POST)
+        form = SignUpForm(request.POST)
         if form.is_valid():
             user = form.save()
             login(request, user)
             return redirect("home")
     else:
-        form = UserCreationForm()
+        form = SignUpForm()
     return render(request, "registration/signup.html", {"form": form})
+
+
+@login_required
+def account(request):
+    """KUR-05 / SCRUM-78: account details, change password and delete account."""
+    return render(request, "pantry/account.html")
+
+
+@login_required
+def delete_account(request):
+    """KUR-05 / SCRUM-78: delete the user and all their data (GDPR right to erasure).
+
+    PantryItem and MissingStaple rows go with the user (on_delete=CASCADE).
+    Ingredients that only this user ever typed (not curated, not a staple,
+    not in a recipe or alias, not in anyone else's pantry) are deleted too.
+    """
+    if request.method == "POST":
+        form = DeleteAccountForm(request.user, request.POST)
+        if form.is_valid():
+            user = request.user
+            typed_ids = list(PantryItem.objects.filter(user=user).values_list("ingredient_id", flat=True))
+            with transaction.atomic():
+                logout(request)
+                user.delete()
+                Ingredient.objects.filter(
+                    pk__in=typed_ids,
+                    is_curated=False,
+                    is_staple=False,
+                    recipes__isnull=True,
+                    aliases__isnull=True,
+                    pantryitem__isnull=True,
+                    missingstaple__isnull=True,
+                ).delete()
+            return redirect("account_deleted")
+    else:
+        form = DeleteAccountForm(request.user)
+    return render(request, "pantry/account_delete.html", {"form": form})
+
+
+def account_deleted(request):
+    return render(request, "pantry/account_deleted.html")
 
 
 @login_required

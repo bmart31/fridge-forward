@@ -1,7 +1,9 @@
+import re
 import time
 from io import StringIO
 
 from django.contrib import messages
+from django.core import mail
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
 from django.core.management import call_command
@@ -51,6 +53,7 @@ class AuthTests(TestCase):
             reverse("signup"),
             {
                 "username": "alice",
+                "email": "alice@example.com",
                 "password1": "strong-password-123",
                 "password2": "strong-password-123",
             },
@@ -158,6 +161,184 @@ class UserPantryTests(TestCase):
             ["bread", "cheese"],
         )
         self.assertEqual([r.name for r in alice_home.context["recipes"]], ["Cheese toast"])
+
+
+class AccountTests(TestCase):
+    """KUR-05 / SCRUM-78: password reset, change password, delete account, privacy note."""
+
+    password = "strong-password-123"
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="alice", email="alice@example.com", password=self.password
+        )
+
+    # Sign-up and privacy note
+
+    def test_kur_05_signup_page_shows_privacy_note(self):
+        resp = self.client.get(reverse("signup"))
+        self.assertContains(resp, "What we store")
+        self.assertContains(resp, "email address (only used for password resets)")
+        self.assertContains(resp, "hashed copy of your password")
+        self.assertContains(resp, "Only you can see your ingredients")
+        self.assertContains(resp, "delete your account and all of this data")
+
+    def test_kur_05_signup_requires_unique_email(self):
+        base = {"password1": self.password, "password2": self.password}
+        resp = self.client.post(reverse("signup"), {"username": "bob", **base})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(User.objects.filter(username="bob").exists())
+
+        resp = self.client.post(reverse("signup"), {"username": "bob", "email": "ALICE@example.com", **base})
+        self.assertContains(resp, "An account with this email address already exists.")
+        self.assertFalse(User.objects.filter(username="bob").exists())
+
+        resp = self.client.post(reverse("signup"), {"username": "bob", "email": "bob@example.com", **base})
+        self.assertRedirects(resp, reverse("home"))
+        self.assertEqual(User.objects.get(username="bob").email, "bob@example.com")
+
+    # Password reset
+
+    def test_kur_05_login_page_links_to_password_reset(self):
+        resp = self.client.get(reverse("login"))
+        self.assertContains(resp, f'href="{reverse("password_reset")}"')
+
+    def test_kur_05_password_reset_pages_use_site_template(self):
+        resp = self.client.get(reverse("password_reset"))
+        self.assertTemplateUsed(resp, "pantry/base.html")
+        self.assertContains(resp, "Reset your password")
+
+    def test_kur_05_forgotten_password_can_be_reset_by_email(self):
+        resp = self.client.post(reverse("password_reset"), {"email": "alice@example.com"})
+        self.assertRedirects(resp, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 1)
+        email = mail.outbox[0]
+        self.assertEqual(email.to, ["alice@example.com"])
+        self.assertEqual(email.subject, "Reset your Fridge Forward password")
+
+        link = re.search(r"https?://[^/\s]+(/accounts/reset/\S+/)", email.body).group(1)
+        # Django swaps the token in the URL for a session value, then redirects.
+        resp = self.client.get(link, follow=True)
+        self.assertContains(resp, "Choose a new password")
+        set_password_url = resp.redirect_chain[-1][0]
+        resp = self.client.post(
+            set_password_url,
+            {"new_password1": "a-brand-new-password-456", "new_password2": "a-brand-new-password-456"},
+        )
+        self.assertRedirects(resp, reverse("password_reset_complete"))
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("a-brand-new-password-456"))
+        self.assertFalse(self.user.check_password(self.password))
+        self.assertTrue(self.client.login(username="alice", password="a-brand-new-password-456"))
+
+    def test_kur_05_password_reset_for_unknown_email_sends_nothing_and_does_not_reveal_it(self):
+        resp = self.client.post(reverse("password_reset"), {"email": "nobody@example.com"})
+        self.assertRedirects(resp, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_kur_05_invalid_reset_link_is_rejected(self):
+        resp = self.client.get(reverse("password_reset_confirm", args=["MQ", "bad-token"]))
+        self.assertContains(resp, "This reset link is invalid")
+
+    # Change password
+
+    def test_kur_05_change_password_requires_login(self):
+        resp = self.client.get(reverse("password_change"))
+        self.assertRedirects(resp, f"{reverse('login')}?next={reverse('password_change')}")
+
+    def test_kur_05_user_can_change_password_and_stays_logged_in(self):
+        self.client.force_login(self.user)
+        account = self.client.get(reverse("account"))
+        self.assertContains(account, f'href="{reverse("password_change")}"')
+
+        resp = self.client.post(
+            reverse("password_change"),
+            {
+                "old_password": self.password,
+                "new_password1": "a-brand-new-password-456",
+                "new_password2": "a-brand-new-password-456",
+            },
+        )
+        self.assertRedirects(resp, reverse("password_change_done"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("a-brand-new-password-456"))
+        self.assertEqual(self.client.get(reverse("home")).status_code, 200)
+
+    def test_kur_05_change_password_rejects_wrong_old_password(self):
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            reverse("password_change"),
+            {
+                "old_password": "wrong-password",
+                "new_password1": "a-brand-new-password-456",
+                "new_password2": "a-brand-new-password-456",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.password))
+
+    # Account page and deletion
+
+    def test_kur_05_header_links_to_account_page(self):
+        self.client.force_login(self.user)
+        resp = self.client.get(reverse("home"))
+        self.assertContains(resp, f'href="{reverse("account")}"')
+        account = self.client.get(reverse("account"))
+        self.assertContains(account, "alice@example.com")
+        self.assertContains(account, f'href="{reverse("delete_account")}"')
+
+    def test_kur_05_account_pages_require_login(self):
+        for name in ("account", "delete_account"):
+            with self.subTest(name=name):
+                url = reverse(name)
+                self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+        self.client.post(reverse("delete_account"), {"password": self.password})
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+    def test_kur_05_delete_account_removes_user_and_all_their_data(self):
+        egg, _ = Ingredient.objects.get_or_create(name="egg")
+        salt = Ingredient.objects.get(name="salt", is_staple=True)  # seeded by migration
+        make_recipe("Boiled egg", "egg")
+        bob = User.objects.create_user(username="bob", email="bob@example.com", password=self.password)
+        PantryItem.objects.create(user=bob, ingredient=egg)
+
+        self.client.force_login(self.user)
+        self.client.post(reverse("add_ingredient"), {"names": "egg, mystery spice"})
+        MissingStaple.objects.create(user=self.user, ingredient=salt)
+        self.assertEqual(PantryItem.objects.filter(user=self.user).count(), 2)
+
+        # GET only shows the confirmation page; nothing is deleted yet.
+        self.assertContains(self.client.get(reverse("delete_account")), "Delete my account and data")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+        resp = self.client.post(reverse("delete_account"), {"password": self.password})
+        self.assertRedirects(resp, reverse("account_deleted"))
+
+        self.assertFalse(User.objects.filter(pk=self.user.pk).exists())
+        self.assertFalse(PantryItem.objects.filter(user_id=self.user.pk).exists())
+        self.assertFalse(MissingStaple.objects.filter(user_id=self.user.pk).exists())
+        # The ingredient only alice typed is gone; shared ones stay.
+        self.assertFalse(Ingredient.objects.filter(name="mystery spice").exists())
+        self.assertTrue(Ingredient.objects.filter(name="egg").exists())
+        self.assertTrue(Ingredient.objects.filter(name="salt").exists())
+        # Other users are untouched.
+        self.assertTrue(PantryItem.objects.filter(user=bob, ingredient=egg).exists())
+
+        # Logged out, and the old password no longer works.
+        self.assertRedirects(
+            self.client.get(reverse("home")), f"{reverse('login')}?next={reverse('home')}"
+        )
+        self.assertFalse(self.client.login(username="alice", password=self.password))
+
+    def test_kur_05_delete_account_needs_correct_password(self):
+        self.client.force_login(self.user)
+        self.client.post(reverse("add_ingredient"), {"names": "egg"})
+        resp = self.client.post(reverse("delete_account"), {"password": "wrong-password"})
+        self.assertContains(resp, "That password is incorrect.")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+        self.assertEqual(PantryItem.objects.filter(user=self.user).count(), 1)
 
 
 class AddIngredientTests(TestCase):

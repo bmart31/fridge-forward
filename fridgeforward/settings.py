@@ -50,13 +50,15 @@ ALLOWED_HOSTS = [
 # Application definition
 
 INSTALLED_APPS = [
+    # Listed before django.contrib.admin so our registration/ templates
+    # (password reset and change, SCRUM-78) override the admin-styled defaults.
+    'pantry',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'pantry',
 ]
 
 MIDDLEWARE = [
@@ -140,6 +142,11 @@ STATIC_URL = 'static/'
 LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'home'
 LOGOUT_REDIRECT_URL = 'login'
+
+# SCRUM-78: password reset emails are printed to the runserver console for now.
+# Swap in an SMTP backend (and a real sender address) before deploying.
+EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+DEFAULT_FROM_EMAIL = 'Fridge Forward <no-reply@fridgeforward.local>'
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
