@@ -3,11 +3,17 @@
 {% block title %}Sign up — Fridge Forward{% endblock %}
 
 {% block content %}
-  <h2>Sign up</h2>
-  <form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}
-    <button type="submit">Sign up</button>
-  </form>
-  <p>Already have an account? <a href="{% url 'login' %}">Log in</a>.</p>
+  <section class="auth-card" aria-labelledby="signup-heading">
+    <h2 id="signup-heading">Sign up</h2>
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="btn btn-primary">Sign up</button>
+    </form>
+    <aside class="privacy-note" aria-labelledby="privacy-heading">
+      <h3 id="privacy-heading">What we store</h3>
+      <p>Your username, your email address (only used for password resets), a securely hashed copy of your password, and the ingredients and kitchen basics you record. Only you can see your ingredients. We don't share any of it, and you can delete your account and all of this data at any time from your Account page.</p>
+    </aside>
+    <p class="auth-alt">Already have an account? <a href="{% url 'login' %}">Log in</a>.</p>
+  </section>
 {% endblock %}
